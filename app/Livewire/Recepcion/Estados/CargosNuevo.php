@@ -10,6 +10,7 @@ use App\Models\EstadoCuenta;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
 use App\Services\LockerService;
+use App\Services\CuotaService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\DB;
@@ -309,6 +310,7 @@ class CargosNuevo extends Component
         try {
             //Creamos una transaccion para que si hay un error, no se guarden los datos
             DB::transaction(function () use ($lockerService) {
+                $cuotaService = app(CuotaService::class);
                 //Actualizamos el estado de cuenta con los cargos aplicados a un mes
                 foreach ($this->listaCargos as $key => $cargo) {
                     EstadoCuenta::create([
@@ -323,10 +325,12 @@ class CargosNuevo extends Component
                 //Recorremos el array para crear los nuevos cargos fijos
                 foreach ($this->listaCargosFijos as $key => $cargoFijo) {
                     if (!array_key_exists('id', $cargoFijo)) {
-                        SocioCuota::create([
-                            'id_socio' => $this->socio->id,
-                            'id_cuota' => $cargoFijo['cuota']['id'],
-                        ]);
+                        $cuotaService->asignarCuotaFija(
+                            $this->socio,
+                            $cargoFijo['cuota']['id'],
+                            $cargoFijo['monto_personalizado'] ?? null,
+                            $cargoFijo['id_locker'] ?? null
+                        );
                     }
                 }
                 foreach ($this->listaCargosEliminados as $id) {
@@ -351,17 +355,10 @@ class CargosNuevo extends Component
      * Elimina los cargos fijos de la tabla 'socios_cuotas'\
      * En caso de ser locker. Ejecuta la baja correspondiente
      */
-    public function eliminarCargosFijos(LockerService $lockerService, $id)
+    public function eliminarCargosFijos(?LockerService $lockerService, $id)
     {
-        $cuota_fija = SocioCuota::with('locker')->find($id);
-        if ($cuota_fija) {
-            if ($cuota_fija->locker) {
-                $user = auth()->user();
-                $lockerService->bajaLocker($cuota_fija->id_locker, $user->name, 'DESDE: RECEPCION -> ESTADOS DE CUENTA');
-            } else {
-                $cuota_fija->delete();
-            }
-        }
+        $cuotaService = app(CuotaService::class);
+        $cuotaService->darDeBajaCuotaFija($id, 'DESDE: RECEPCION -> ESTADOS DE CUENTA');
     }
 
     private function obtenerCargosFijos($socio)

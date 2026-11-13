@@ -10,6 +10,8 @@ use App\Models\Socio;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
 use App\Services\LockerService;
+use App\Services\SocioService;
+use App\Services\IntegranteService;
 use Exception;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -295,24 +297,10 @@ class SocioForm extends Form
      * Realiza la eliminación suave del registro del integrante en la BD (soft delete)
      * y reasigna lockers en caso de existir. La imagen se conserva en el servidor.
      */
-    public function eliminar_integrante(array $integrante_eliminar, Collection $lockers)
+    public function eliminar_integrante(array $integrante_eliminar, ?Collection $lockers = null)
     {
-        $user = auth()->user();
-        // Resolvemos el servicio mediante el helper de Laravel
-        $lockerService = app(LockerService::class);
-
-        $lockers_integrante = $lockers
-            ->where('id_integrante_actual', $integrante_eliminar['id']);
-        //Retirar el integrante asignado de los lockers correspondientes 
-        foreach ($lockers_integrante as $key => $locker) {
-            $lockerService->removerIntegrante(
-                $locker->id_locker,
-                $user->name
-            );
-        }
-
-        //Eliminamos el registro del miembro (Soft delete)
-        IntegrantesSocio::destroy($integrante_eliminar['id']);
+        $integranteService = app(IntegranteService::class);
+        $integranteService->darDeBaja($integrante_eliminar['id'], 'Baja de integrante desde formulario de socio');
     }
 
     //Finalizar registro del socio y guardar toda la informacion, junto con los integrantes
@@ -427,115 +415,23 @@ class SocioForm extends Form
         } else {
             $validated['img_path'] = $this->socio->img_path;
         }
-        //Obtenemos el usuario autenticado
-        $user = auth()->user();
-        // Resolvemos el servicio mediante el helper de Laravel
-        $lockerService = app(LockerService::class);
+        $actor = auth()->user()?->name ?? 'Recepción';
+        $socioService = app(SocioService::class);
 
-        DB::transaction(function () use ($validated, $user, $lockerService) {
-            $idSocio = $this->socio->id;
+        DB::transaction(function () use ($validated, $actor, $socioService) {
+            // 1. Sincronizar membresías y cuotas mediante la FSM de SocioService
+            $socioService->sincronizarMembresias(
+                $this->socio,
+                $this->estados_membresia,
+                $actor
+            );
 
-            $adicionalesActuales = SocioCuota::where('id_socio', $idSocio)
-                ->whereIn('id_cuota', Cuota::whereNotNull('clave_membresia')->pluck('id'))
-                ->with('cuota')
-                ->get()
-                ->keyBy(fn($sc) => $sc->cuota->clave_membresia);
-
-            //Todos los candidatos ordenados por monto (para decidir cuál queda en cancelación total)
-            $todosLosCandidatos = collect($this->claves_membresia)
-                ->filter()
-                ->map(fn($clave) => [
-                    'clave'    => $clave,
-                    'estado'   => $this->estados_membresia[$clave] ?? 'MEN',
-                    'cuotaMEN' => Cuota::where('clave_membresia', $clave)->where('tipo', 'MEN')->first(),
-                ])
-                ->filter(fn($item) => $item['cuotaMEN'] !== null)
-                ->sortByDesc(fn($item) => $item['cuotaMEN']->monto)
-                ->values();
-
-            //Separar activos (MEN/INA/ANU) de cancelados (CAN)
-            $candidatosActivos = $todosLosCandidatos->filter(fn($item) => $item['estado'] !== 'CAN')->values();
-
-            //--- Caso cancelación total: todos en CAN ---
-            if ($candidatosActivos->isEmpty() && $todosLosCandidatos->isNotEmpty()) {
-                $mayor = $todosLosCandidatos->first();
-                //Dejar solo una fila CAN (la de mayor monto), borrar el resto de socios_membresias
-                SocioMembresia::where('id_socio', $idSocio)
-                    ->where('clave_membresia', '!=', $mayor['clave'])->delete();
-                SocioMembresia::updateOrCreate(
-                    ['id_socio' => $idSocio, 'clave_membresia' => $mayor['clave']],
-                    ['estado' => 'CAN']
-                );
-                //Borrar todas las cuotas de membresía de socios_cuotas
-                SocioCuota::where('id_socio', $idSocio)
-                    ->whereIn('id_cuota', Cuota::whereNotNull('clave_membresia')->pluck('id'))
-                    ->delete();
-                /**
-                 * Borrar todos los lockers del socio.
-                 */
-                // Buscar primero los lockers (MEN) asignados al socio. en la tabla 'socios_cuotas'
-                $locker_cuotas = SocioCuota::where('id_socio', $idSocio)
-                    ->whereNotNull('id_locker')
-                    ->get()->toArray();
-                foreach ($locker_cuotas as $key => $cuota) {
-                    $lockerService->bajaLocker($cuota['id_locker'],  $user->name, 'BAJA DEL SOCIO');
-                }
-
-                unset($validated['clave_membresia'], $validated['claves_membresia'], $validated['estado_membresia'], $validated['estados_membresia']);
-                $this->socio->update($validated);
-                return;
-            }
-
-            //--- Caso normal: al menos una activa ---
-            $clavesActivas = $candidatosActivos->pluck('clave')->toArray();
-
-            //--- 1. Sincronizar socios_membresias: upsert por (id_socio, clave_membresia) ---
-            foreach ($candidatosActivos as $item) {
-                SocioMembresia::updateOrCreate(
-                    ['id_socio' => $idSocio, 'clave_membresia' => $item['clave']],
-                    ['estado' => $item['estado']]
-                );
-            }
-            //Borrar de socios_membresias las que ya no están activas (parcial: sin rastro individual)
-            SocioMembresia::where('id_socio', $idSocio)
-                ->whereNotIn('clave_membresia', $clavesActivas)->delete();
-
-            //--- 2. Sincronizar socios_cuotas para las membresías activas ---
-            foreach ($candidatosActivos as $item) {
-                $clave         = $item['clave'];
-                $estadoDeseado = $item['estado'];
-
-                // Una membresía en anualidad (ANU) no debe tener cargo fijo mensual: la activación
-                // de la anualidad lo elimina a proposito y el fin de la anualidad lo reconstruye
-                // desde sus detalles. No lo recreamos aqui, y si quedo uno de una edicion previa,
-                // lo eliminamos para no generar cargos durante la anualidad.
-                if ($estadoDeseado === 'ANU') {
-                    if (isset($adicionalesActuales[$clave])) {
-                        $adicionalesActuales[$clave]->delete();
-                    }
-                    continue;
-                }
-
-                $cuotaDeseada  = Cuota::where('clave_membresia', $clave)->where('tipo', $estadoDeseado)->first()
-                    ?? Cuota::where('clave_membresia', $clave)->where('tipo', 'MEN')->first();
-                if (!$cuotaDeseada) continue;
-
-                if (isset($adicionalesActuales[$clave])) {
-                    $adicionalesActuales[$clave]->update(['id_cuota' => $cuotaDeseada->id, 'auto_delete' => true]);
-                } else {
-                    SocioCuota::create(['id_socio' => $idSocio, 'id_cuota' => $cuotaDeseada->id, 'auto_delete' => true]);
-                }
-            }
-
-            //--- 3. Eliminar de socios_cuotas las claves que ya no están activas ---
-            foreach ($adicionalesActuales as $clave => $sc) {
-                if (!in_array($clave, $clavesActivas, true)) {
-                    $sc->delete();
-                }
-            }
-
+            // 2. Actualizar datos personales del socio
             unset($validated['clave_membresia'], $validated['claves_membresia'], $validated['estado_membresia'], $validated['estados_membresia']);
             $this->socio->update($validated);
+
+            // 3. Refrescar estado interno del formulario con el estado final en BD
+            $this->setSocio($this->socio->fresh());
         }, 3);
     }
 
@@ -567,22 +463,27 @@ class SocioForm extends Form
     }
 
     //Encargada de insertar el registro en la BD y almacenar la imagen
-    private function crearIntegranteBD(array $integrante, string $socioId)
+    private function crearIntegranteBD(array $integrante, string|int $socioId)
     {
         $ruta = null;
-        if ($integrante['img_path_integrante'])
+        if (!empty($integrante['img_path_integrante']) && is_object($integrante['img_path_integrante'])) {
             $ruta = $integrante['img_path_integrante']->store('fotos/integrantes', 'public');
+        } elseif (!empty($integrante['img_path_integrante']) && is_string($integrante['img_path_integrante'])) {
+            $ruta = $integrante['img_path_integrante'];
+        }
 
-        IntegrantesSocio::create([
-            'id_socio' => $socioId,
+        $datos = [
             'nombre_integrante' => $integrante['nombre_integrante'],
             'apellido_p_integrante' => $integrante['apellido_p_integrante'],
-            'apellido_m_integrante' => $integrante['apellido_m_integrante'],
-            'fecha_nac' => $integrante['fecha_nac'],
-            'parentesco' => $integrante['parentesco'],
+            'apellido_m_integrante' => $integrante['apellido_m_integrante'] ?? null,
+            'fecha_nac' => $integrante['fecha_nac'] ?? null,
+            'parentesco' => $integrante['parentesco'] ?? null,
             'img_path_integrante' => $ruta,
-            'tel_integrante' => $integrante['tel_integrante']
-        ]);
+            'tel_integrante' => $integrante['tel_integrante'] ?? null,
+        ];
+
+        $integranteService = app(IntegranteService::class);
+        return $integranteService->registrar($socioId, $datos);
     }
 
     //Se ejecuta para saber el nuevo tipo de membresia seleccionada (flujo legacy con un solo dropdown)

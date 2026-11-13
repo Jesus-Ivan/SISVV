@@ -3,6 +3,7 @@
 namespace App\Livewire\Sistemas\Recepcion;
 
 use App\Models\Cuota;
+use App\Services\CuotaService;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Validate;
@@ -48,16 +49,20 @@ class Cuotas extends Component
             'editar_tipo' => 'required|min:3|max:20',
             'editar_monto' => 'numeric'
         ]);
-        $cuota = Cuota::find($this->editar_id);
-
-        $cuota->update([
-            'descripcion' => $validated['editar_descripcion'],
-            'tipo' => $validated['editar_tipo'],
-            'monto' => $validated['editar_monto'],
-        ]);
 
         try {
-            $cuota->update($validated);
+            $cuota = Cuota::findOrFail($this->editar_id);
+            $cuotaService = app(CuotaService::class);
+
+            // Actualizar monto via CuotaService para generar registro de auditoría
+            $cuotaService->actualizarMontoCuota($cuota, (float) $validated['editar_monto']);
+
+            // Actualizar campos adicionales de catálogo
+            $cuota->update([
+                'descripcion' => $validated['editar_descripcion'],
+                'tipo'        => $validated['editar_tipo'],
+            ]);
+
             session()->flash('success', "Registro modificado correctamente");
         } catch (ValidationException $e) {
             //Si es una excepcion de validacion, volverla a lanzar a la vista

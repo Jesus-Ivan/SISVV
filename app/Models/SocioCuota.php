@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -23,6 +24,7 @@ class SocioCuota extends Model
         'texto_concepto',
         'posicion_texto',
         'auto_delete',
+        'deleted_at',
     ];
 
     // Monto real a cobrar: precio personalizado si existe, tarifa base del catalogo si no (RF 2.3 / RF 4)
@@ -62,5 +64,10 @@ class SocioCuota extends Model
     public function locker(): HasOne
     {
         return $this->hasOne(Locker::class, 'id_locker', 'id_locker');
+    }
+
+    public function socio(): BelongsTo
+    {
+        return $this->belongsTo(Socio::class, 'id_socio', 'id');
     }
 }

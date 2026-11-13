@@ -307,6 +307,7 @@ Route::prefix('sistemas')->middleware(['auth', 'sistemas'])->group(function () {
 
     //RECEPCION
     Route::prefix('recepcion')->group(function () {
+        Route::view('/tareas-programadas', 'sistemas.Recepcion.tareas-programadas')->name('sistemas.recepcion.tareas-programadas');
         Route::view('/cuotas', 'sistemas.Recepcion.cuotas')->name('sistemas.cuotas');
         Route::view('/', 'sistemas.Recepcion.lista-socios')->name('sistemas.lista-socios');
         Route::get('/editar-cuotas/{socio}', [SistemasController::class, 'editarCuotas'])->name('sistemas.editar-cuotas');

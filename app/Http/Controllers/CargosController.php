@@ -8,6 +8,7 @@ use App\Models\DetalleAnualidad;
 use App\Models\EstadoCuenta;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
+use App\Services\TareaProgramadaService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Http\Request;
@@ -16,13 +17,42 @@ use Illuminate\Support\Facades\Log;
 
 class CargosController extends Controller
 {
-    public function cargarMensualidades(Request $request)
+    public function __construct(
+        protected ?TareaProgramadaService $tareaProgramadaService = null
+    ) {
+        $this->tareaProgramadaService = $tareaProgramadaService ?? (class_exists(TareaProgramadaService::class) ? app(TareaProgramadaService::class) : null);
+    }
+
+    public function cargarMensualidades(Request $request, ?TareaProgramadaService $tareaProgramadaService = null)
     {
-        //Parseamos la fecha a una instancia de carbon
-        $fecha = Carbon::parse($request->input('fecha'));
-        //Creamos fecha del mes inmediato anterior (usado para descativar anualidades)
-        $fecha_previa = Carbon::parse($request->input('fecha'))->subMonth();
-        //IDs únicos de socios activos (DISTINCT evita procesar el mismo socio N veces con múltiples membresías)
+        // Parseamos la fecha a una instancia de carbon
+        $fechaRaw = $request->input('fecha');
+        $fecha = $fechaRaw ? Carbon::parse($fechaRaw) : now();
+        $periodo = $fecha->format('Y-m');
+
+        // 1. Hook sincrónico pre-facturación: ejecutar tareas programadas de ciclo
+        // antes de obtener la lista de socios activos y generar cargos en estado_cuenta.
+        $tareaService = $tareaProgramadaService ?? $this->tareaProgramadaService;
+        if (!$tareaService && class_exists(TareaProgramadaService::class)) {
+            $tareaService = app(TareaProgramadaService::class);
+        }
+
+        if ($tareaService) {
+            try {
+                Log::info("cargarMensualidades: Ejecutando hook pre-facturación para periodo {$periodo} (Fecha: {$fecha->toDateString()}).");
+                $tareasEjecutadas = $tareaService->ejecutarTareasPreFacturacion($periodo, $fecha->copy()->endOfDay());
+                Log::info("cargarMensualidades: Hook pre-facturación completado exitosamente. Tareas ejecutadas: {$tareasEjecutadas}.");
+            } catch (\Throwable $e) {
+                Log::error("cargarMensualidades: Error crítico al ejecutar tareas pre-facturación para periodo {$periodo}: " . $e->getMessage(), [
+                    'exception' => $e,
+                ]);
+                return "Error crítico al ejecutar tareas pre-facturación: " . $e->getMessage() . ". El proceso de facturación mensual no se ejecutó para evitar cobros inconsistentes.";
+            }
+        }
+
+        // Creamos fecha del mes inmediato anterior (usado para desactivar anualidades)
+        $fecha_previa = Carbon::parse($fecha->toDateString())->subMonth();
+        // IDs únicos de socios activos (DISTINCT evita procesar el mismo socio N veces con múltiples membresías)
         $socios_ids = SocioMembresia::whereNot('estado', 'CAN')
             ->whereNotIn('clave_membresia', ['EVE', 'INT'])
             ->whereHas('socio')

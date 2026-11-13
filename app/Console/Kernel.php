@@ -19,6 +19,12 @@ class Kernel extends ConsoleKernel
             ->cron('0 0,6,12,18 * * *')
             ->withoutOverlapping()
             ->runInBackground();
+
+        // Procesa las tareas programadas pendientes fuera de ciclo cada minuto.
+        // withoutOverlapping evita ejecuciones concurrentes si un lote demora más de 60s.
+        $schedule->command('tareas:procesar')
+            ->everyMinute()
+            ->withoutOverlapping();
     }
 
     /**

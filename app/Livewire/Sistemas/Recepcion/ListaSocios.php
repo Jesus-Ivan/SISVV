@@ -5,6 +5,7 @@ namespace App\Livewire\Sistemas\Recepcion;
 use App\Models\Socio;
 use App\Models\SocioCuota;
 use App\Services\LockerService;
+use App\Services\SocioService;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -22,28 +23,25 @@ class ListaSocios extends Component
     //Marca a un socio eliminado utilizando SoftDeleted
     public function deleteSocio($id)
     {
-        $socio = Socio::find($id);
-        //Obtenemos el usuario autenticado
-        $lockerService = new LockerService;
-        $user = auth()->user();
-        /**
-         * Borrar todos los lockers del socio.
-         */
-        // Buscar primero los lockers (MEN) asignados al socio. en la tabla 'socios_cuotas'
-        $locker_cuotas = SocioCuota::where('id_socio', $socio->id)
-            ->whereNotNull('id_locker')
-            ->get()->toArray();
-        foreach ($locker_cuotas as $key => $cuota) {
-            $lockerService->bajaLocker($cuota['id_locker'],  $user->name, 'BAJA DEL SOCIO');
-        }
-        $socio->delete();
+        $socioService = app(SocioService::class);
+        $socioService->bajaDefinitiva($id, 'Baja definitiva desde lista de socios');
     }
 
     //Restaura a un socio eliminado 
     public function restoreSocio($id)
     {
-        $socio = Socio::withTrashed()->find($id);
-        $socio->restore();
+        $socioService = app(SocioService::class);
+        $socioService->reactivar($id, [], 'Reactivación desde lista de socios');
+    }
+
+    // Alterna la autorización de firma a un socio (habilitar / deshabilitar)
+    public function toggleFirma($id)
+    {
+        $socioService = app(SocioService::class);
+        $nuevoEstado = $socioService->toggleFirma($id);
+
+        $estadoTexto = $nuevoEstado ? 'habilitada' : 'deshabilitada';
+        session()->flash('success', "Firma {$estadoTexto} exitosamente para el socio #{$id}.");
     }
 
     //Para socios que se encuentran eliminados, mostrar unicamente cargos pendientes

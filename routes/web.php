@@ -271,6 +271,8 @@ Route::prefix('pv/{codigopv}')->middleware(['auth', 'puntos'])->group(function (
 
 Route::prefix('sistemas')->middleware(['auth', 'sistemas'])->group(function () {
     Route::view('/', 'sistemas.index')->name('sistemas');
+    Route::view('puntos-venta', 'sistemas.PuntosVenta.index')->name('sistemas.puntos-venta');
+    Route::view('usuarios', 'sistemas.Usuarios.index')->name('sistemas.usuarios');
 
     //DEPARTAMENTO DE PUNTOS DE VENTA
     Route::prefix('PV')->group(function () {

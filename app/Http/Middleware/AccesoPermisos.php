@@ -16,10 +16,10 @@ class AccesoPermisos
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $result = UserPermisos::where('id_user', auth()->user()->id)
-            ->where('clave_departamento', 'PORT')
-            ->take(1)->get();
-        if (!count($result) > 0) {
+        $tieneAcceso = UserPermisos::where('id_user', auth()->user()->id)
+            ->whereIn('clave_departamento', ['PORT', 'SIS'])
+            ->exists();
+        if (! $tieneAcceso) {
             return redirect()->route('home')->with('error_permisos', 'No tienes permisos para portico');
         }
         return $next($request);

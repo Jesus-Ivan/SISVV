@@ -33,7 +33,8 @@ class ProdVendidos implements FromArray, WithTitle
             'precio' => 'PRECIO',
             'importe' => 'IMPORTE',
             'fecha' => 'FECHA',
-            'observaciones' => 'OBSERVACIONES'
+            'observaciones' => 'OBSERVACIONES',
+            'mesero' => 'MESERO'
         ];
         foreach ($this->ventas as $venta) {
             //Para cada producto de una venta
@@ -51,7 +52,8 @@ class ProdVendidos implements FromArray, WithTitle
                     'precio' => $producto['precio'],
                     'importe' => $producto['subtotal'],
                     'fecha' => $producto['inicio'],
-                    'observaciones' => $producto['observaciones'] .' '. $venta['observaciones']
+                    'observaciones' => $producto['observaciones'] .' '. $venta['observaciones'],
+                    'mesero' => $producto['mesero']
                 ];
             }
         }

@@ -29,10 +29,14 @@ class NuevoProducto extends Component
 
     public function mount()
     {
-        $puntos = PuntoVenta::where('inventariable', true)
-            ->get()
-            ->toArray();
-        $bodegas = Bodega::where('tipo', AlmacenConstants::BODEGA_INTER_KEY)
+        $queryPv = PuntoVenta::where('inventariable', true);
+        if (\Illuminate\Support\Facades\Schema::hasColumn('puntos_venta', 'activo')) {
+            $queryPv->where('activo', true);
+        }
+        $puntos = $queryPv->get()->toArray();
+
+        $bodegas = Bodega::activas()
+            ->where('tipo', AlmacenConstants::BODEGA_INTER_KEY)
             ->where('naturaleza', AlmacenConstants::INSUMOS_KEY)
             ->get()
             ->toArray();

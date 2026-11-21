@@ -17,5 +17,12 @@ class Departamentos extends Model
     //Clave primaria
     protected $primaryKey = 'clave';
     //Desactivar el autoincremento
-    public $incrementing =  false;
+    public $incrementing = false;
+    protected $keyType = 'string';
+    protected $fillable = ['clave', 'descripcion'];
+
+    public function roles()
+    {
+        return $this->hasMany(Rol::class, 'clave_departamento', 'clave');
+    }
 }

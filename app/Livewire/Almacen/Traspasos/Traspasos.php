@@ -59,7 +59,7 @@ class Traspasos extends Component
 
     public function render()
     {
-        $bodegas = Bodega::all();
+        $bodegas = Bodega::activas()->get();
         return view('livewire.almacen.traspasos.traspasos', ['bodegas' => $bodegas]);
     }
 }

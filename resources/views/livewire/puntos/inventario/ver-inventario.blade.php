@@ -98,8 +98,11 @@
                                 $ {{ $producto->costo_unitario }}
                             </td>
                             <td class="px-4 py-2 font-bold">
+                                @php
+                                    $colStock = $clave_stock[$codigopv] ?? ('stock_' . strtolower($codigopv));
+                                @endphp
                                 @foreach ($producto->stocks as $stock)
-                                    <p class="uppercase">{{ $stock->tipo }} : {{ $stock[$clave_stock[$codigopv]] }}</p>
+                                    <p class="uppercase">{{ $stock->tipo }} : {{ $stock->$colStock ?? 0 }}</p>
                                 @endforeach
                             </td>
                             <td class="px-4 py-2 font-bold">

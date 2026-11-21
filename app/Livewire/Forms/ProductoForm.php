@@ -67,13 +67,14 @@ class ProductoForm extends Form
         $this->puntos = $puntos;
         $this->bodegas = $bodegas;
         $this->pb_original = $producto_bodega;
-        if (is_null($producto_bodega) || !count($producto_bodega)) {
-            //Agregar el array con los valores vacios
-            foreach ($puntos as $punto) {
-                $this->producto_bodega[$punto['clave']] = "";
-            }
-        } else {
-            //Converir el array y asignarlo a las propiedades
+
+        // Inicializar primero todos los puntos disponibles
+        foreach ($puntos as $punto) {
+            $this->producto_bodega[$punto['clave']] = "";
+        }
+
+        if (!is_null($producto_bodega) && count($producto_bodega)) {
+            // Asignar los valores existentes
             foreach ($producto_bodega as $key => $value) {
                 $this->producto_bodega[$value['clave_punto']] = $value['clave_bodega'];
             }
@@ -88,13 +89,13 @@ class ProductoForm extends Form
         $this->zonas_impresion = $zonas_impresion;
         $this->pz_original = $producto_zona;
 
-        if (is_null($producto_zona) || !count($producto_zona)) {
-            //Agregar el array con los valores vacios
-            foreach ($this->puntos as $punto) {
-                $this->producto_zona[$punto['clave']] = "";
-            }
-        } else {
-            //Converir el array y asignarlo a las propiedades
+        // Inicializar primero todos los puntos disponibles
+        foreach ($this->puntos as $punto) {
+            $this->producto_zona[$punto['clave']] = "";
+        }
+
+        if (!is_null($producto_zona) && count($producto_zona)) {
+            // Asignar los valores existentes
             foreach ($producto_zona as $key => $value) {
                 $this->producto_zona[$value['clave_punto']] = $value['id_zona'];
             }

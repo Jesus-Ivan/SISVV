@@ -16,4 +16,19 @@ class UserPermisos extends Model
     protected $guarded = ['id'];
     //Clave primaria
     protected $primaryKey = 'id';
+
+    public function user()
+    {
+        return $this->belongsTo(User::class, 'id_user', 'id');
+    }
+
+    public function departamento()
+    {
+        return $this->belongsTo(Departamentos::class, 'clave_departamento', 'clave');
+    }
+
+    public function rol()
+    {
+        return $this->belongsTo(Rol::class, 'clave_rol', 'clave');
+    }
 }

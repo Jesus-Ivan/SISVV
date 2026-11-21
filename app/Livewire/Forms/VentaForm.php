@@ -1145,7 +1145,7 @@ class VentaForm extends Form
     private function registrarVenta($venta, $codigopv, $isClosed = false, $tipo_venta)
     {
         //Buscamos cajas disponibles en el punto de venta actual
-        $resultCaja = $this->buscarCaja($this->permisospv->clave_punto_venta);
+        $resultCaja = $this->buscarCaja($codigopv);
         //Obtenemos la fecha-hora de actual, con una instancia de Carbon.
         $fecha_cierre = now()->format('Y-m-d H:i:s');
 
@@ -1331,15 +1331,18 @@ class VentaForm extends Form
      */
     public function buscarCaja($clave_punto)
     {
-        //Buscamos caja abrierta en el punto actual, en el dia actual
+        if (empty($clave_punto)) {
+            throw new Exception("No se especificó el punto de venta para validar la caja abierta.");
+        }
+        //Buscamos caja abierta en el punto actual, en el dia actual
         $result = Caja::where('clave_punto_venta', $clave_punto)
             ->whereNull('fecha_cierre')
             ->first();
         //Si no hay caja
         if (!$result) {
-            throw new Exception("No hay caja abierta para este punto de venta");
+            throw new Exception("No hay caja abierta para este punto de venta: {$clave_punto}");
         }
-        return  $result;
+        return $result;
     }
 
     private function verificarMontos()
@@ -1503,7 +1506,7 @@ class VentaForm extends Form
 
         DB::transaction(function () use ($venta) {
             //Buscamos cajas disponibles en el punto de venta actual
-            $resultCaja = $this->buscarCaja($this->permisospv->clave_punto_venta);
+            $resultCaja = $this->buscarCaja($venta->clave_punto_venta);
             //Crear o actualizar los metodos de pago de la venta
             foreach ($this->pagosTable as $key => $pago) {
                 if (array_key_exists('id', $pago)) {
@@ -1663,8 +1666,10 @@ class VentaForm extends Form
     {
         //Si hay algun producto en la lista para eliminar
         if (count($this->lista_eliminados)) {
+            $ventaModel = Venta::find($folio_venta);
+            $puntoCorreccion = $ventaModel?->clave_punto_venta;
             //Buscar la caja abierta
-            $caja = $this->buscarCaja($this->permisospv->clave_punto_venta);
+            $caja = $this->buscarCaja($puntoCorreccion);
             //Buscar el motivo que corresponde a 'ELIMINAR PRODUCTO DE NOTA'
             $motivo = MotivoCorreccion::where('descripcion', 'like', '%ELIMINAR PRODUCTO%')->first();
             //Si no hay motivo registrado en la tabla
@@ -1696,7 +1701,7 @@ class VentaForm extends Form
                 throw new Exception("El producto " . $producto['nombre'] . " cuenta con dos tipos de stocks");
 
             //Obtener clave del stock correspondiente al punto
-            $clave_stock = AlmacenConstants::PUNTOS_STOCK[$clave_punto];
+            $clave_stock = AlmacenConstants::getStockColumna($clave_punto);
 
             //Buscar el stock unitario
             $stock_cantidad = $stock->where('tipo', AlmacenConstants::CANTIDAD_KEY)->first();

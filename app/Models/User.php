@@ -5,13 +5,14 @@ namespace App\Models;
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
 {
-    use HasApiTokens, HasFactory, Notifiable;
+    use HasApiTokens, HasFactory, Notifiable, SoftDeletes;
 
     /**
      * The attributes that are mass assignable.
@@ -22,6 +23,7 @@ class User extends Authenticatable
         'name',
         'email',
         'password',
+        'activo',
     ];
 
     /**
@@ -41,7 +43,32 @@ class User extends Authenticatable
      */
     protected $casts = [
         'email_verified_at' => 'datetime',
+        'activo' => 'boolean',
     ];
+
+    public function estaActivo(): bool
+    {
+        if ($this->trashed()) {
+            return false;
+        }
+
+        // Si la columna activo existe, validar su valor; por defecto true si aún no migra
+        return $this->activo ?? true;
+    }
+
+    public function esSistemas(): bool
+    {
+        return $this->permisos()
+            ->where('clave_departamento', 'SIS')
+            ->exists();
+    }
+
+    public function tieneDepartamento(string $claveDepartamento): bool
+    {
+        return $this->permisos()
+            ->whereIn('clave_departamento', [$claveDepartamento, 'SIS'])
+            ->exists();
+    }
 
     public function cajas(): HasMany
     {
@@ -51,5 +78,10 @@ class User extends Authenticatable
     public function traspaso(): HasMany
     {
         return $this->hasMany(Traspaso::class);
+    }
+
+    public function permisos(): HasMany
+    {
+        return $this->hasMany(UserPermisos::class, 'id_user', 'id');
     }
 }

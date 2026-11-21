@@ -43,7 +43,8 @@ class ProdEliminados implements FromArray, WithTitle
             'solicitante' => 'SOLICITANTE',
             'fecha' => 'FECHA ELIMINACION',
             'motivo' => 'MOTIVO ELIMINACION',
-            'detalles_eliminacion' => 'DETALLES'
+            'detalles_eliminacion' => 'DETALLES',
+            'mesero' => 'MESERO'
         ];
         foreach ($this->ventas as $venta) {
             //Para cada producto de una venta
@@ -63,7 +64,8 @@ class ProdEliminados implements FromArray, WithTitle
                     'solicitante' => $producto['usuario_cancela'],
                     'fecha' => $this->convertHours($producto['deleted_at']),
                     'motivo' => $this->motivos_eliminaciones[$producto['id_cancelacion']],
-                    'detalles_eliminacion' => $producto['motivo_cancelacion']
+                    'detalles_eliminacion' => $producto['motivo_cancelacion'],
+                    'mesero' => $producto['mesero']
                 ];
             }
         }

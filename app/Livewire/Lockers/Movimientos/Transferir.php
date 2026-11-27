@@ -71,6 +71,9 @@ class Transferir extends Component
                     ['numero', '=', $loc['destino']]
                 ])
                     ->first();
+                if (!$loc_d) {
+                    throw new \Exception("El locker destino #{$loc['destino']} ({$loc['seccion']}) no existe.");
+                }
                 $lockerService->transferirLocker($loc['id_locker'], $loc_d->id_locker, $user->name, $loc['observaciones']);
             }
             //Emitimos mensaje de sesion 

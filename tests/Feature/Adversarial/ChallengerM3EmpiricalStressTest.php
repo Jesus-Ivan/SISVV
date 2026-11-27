@@ -279,7 +279,7 @@ class ChallengerM3EmpiricalStressTest extends TestCase
 
         $this->assertNotNull($auditoria, 'Debe existir un registro de auditoría');
         $this->assertEquals('PROGRAMADO', $auditoria->origen, 'El origen debe ser estricta e inmutablemente PROGRAMADO');
-        $this->assertEquals('SISTEMAS', $auditoria->departamento, 'El departamento debe ser estricta e inmutablemente SISTEMAS');
+        $this->assertEquals(MovimientoAuditoria::DEPTO_SISTEMAS, $auditoria->departamento, 'El departamento debe ser estricta e inmutablemente SIS');
 
         // Verificar que tras la ejecución automática, el contexto del usuario autenticado no fue corrompido
         // Si el usuario de recepción hace una operación manual subsecuente, esta debe ser MANUAL / REC

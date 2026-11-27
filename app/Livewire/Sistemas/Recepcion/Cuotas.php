@@ -54,14 +54,13 @@ class Cuotas extends Component
             $cuota = Cuota::findOrFail($this->editar_id);
             $cuotaService = app(CuotaService::class);
 
-            // Actualizar monto via CuotaService para generar registro de auditoría
-            $cuotaService->actualizarMontoCuota($cuota, (float) $validated['editar_monto']);
-
-            // Actualizar campos adicionales de catálogo
-            $cuota->update([
-                'descripcion' => $validated['editar_descripcion'],
-                'tipo'        => $validated['editar_tipo'],
-            ]);
+            // Actualizar descripción, tipo y/o monto via CuotaService para generar auditoría completa
+            $cuotaService->actualizarCuotaCatalogo(
+                $cuota,
+                (string) $validated['editar_descripcion'],
+                (string) $validated['editar_tipo'],
+                (float) $validated['editar_monto']
+            );
 
             session()->flash('success', "Registro modificado correctamente");
         } catch (ValidationException $e) {

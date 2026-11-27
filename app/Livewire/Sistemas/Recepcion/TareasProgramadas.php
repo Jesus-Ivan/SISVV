@@ -2,11 +2,14 @@
 
 namespace App\Livewire\Sistemas\Recepcion;
 
+use App\Constants\LockersConstants;
 use App\Models\Cuota;
 use App\Models\IntegrantesSocio;
+use App\Models\Locker;
 use App\Models\Membresias;
 use App\Models\Socio;
 use App\Models\SocioCuota;
+use App\Models\SocioMembresia;
 use App\Models\TareaProgramada;
 use App\Services\TareaProgramadaService;
 use Carbon\Carbon;
@@ -35,8 +38,10 @@ class TareasProgramadas extends Component
     public ?string $clave_membresia = null;
     public ?string $clave_anterior = null;
     public ?string $nueva_clave = null;
+    public string $nuevo_estado_membresia = 'INA';
     public ?int $id_cuota = null;
     public ?int $id_socio_cuota = null;
+    public array $id_socio_cuotas = [];
     public ?float $nuevo_monto = null;
     public ?string $texto_concepto = null;
     public string $posicion_texto = 'izquierda';
@@ -96,6 +101,37 @@ class TareasProgramadas extends Component
                 $this->ciclo_facturacion = now()->format('Y-m');
             }
         }
+        $this->updatedTipoTarea();
+    }
+
+    public function updatedIdSocio(): void
+    {
+        $this->reset([
+            'id_integrante',
+            'clave_membresia',
+            'clave_anterior',
+            'nueva_clave',
+            'id_socio_cuota',
+            'id_socio_cuotas',
+        ]);
+        $this->nuevo_estado_membresia = 'INA';
+    }
+
+    public function updatedTipoTarea(): void
+    {
+        $this->reset([
+            'id_integrante',
+            'clave_membresia',
+            'clave_anterior',
+            'nueva_clave',
+            'id_cuota',
+            'id_socio_cuota',
+            'id_socio_cuotas',
+            'nuevo_monto',
+            'texto_concepto',
+            'id_locker',
+        ]);
+        $this->nuevo_estado_membresia = 'INA';
     }
 
     // =========================================================================
@@ -119,6 +155,7 @@ class TareasProgramadas extends Component
             TareaProgramada::TIPO_BAJA_INTEGRANTE         => 'Baja de Integrante',
             TareaProgramada::TIPO_REACTIVACION_INTEGRANTE => 'Reactivar Integrante',
             TareaProgramada::TIPO_CAMBIO_MEMBRESIA        => 'Cambio de Tipo de Membresía',
+            TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA => 'Cambio de Estado de Membresía (MEN / INA)',
             TareaProgramada::TIPO_ASIGNACION_MEMBRESIA    => 'Asignar Membresía Adicional',
             TareaProgramada::TIPO_BAJA_MEMBRESIA          => 'Baja de Membresía Específica',
             TareaProgramada::TIPO_BAJA_CUOTA_FIJA         => 'Baja de Cuota Fija (Locker/Resguardo)',
@@ -153,7 +190,201 @@ class TareasProgramadas extends Component
     #[Computed]
     public function catalogoMembresias()
     {
-        return Membresias::orderBy('descripcion')->get(['clave', 'descripcion']);
+        return Membresias::where('disponible_tareas_programas', true)
+            ->orderBy('descripcion')
+            ->get(['clave', 'descripcion']);
+    }
+
+    #[Computed]
+    public function socioSeleccionado(): ?Socio
+    {
+        if (!$this->id_socio) {
+            return null;
+        }
+
+        return Socio::withTrashed()->find($this->id_socio);
+    }
+
+    #[Computed]
+    public function integrantesSocio()
+    {
+        if (!$this->id_socio) {
+            return collect();
+        }
+
+        $query = $this->tipo_tarea === TareaProgramada::TIPO_REACTIVACION_INTEGRANTE
+            ? IntegrantesSocio::onlyTrashed()
+            : IntegrantesSocio::query();
+
+        return $query->where('id_socio', $this->id_socio)
+            ->orderBy('nombre_integrante')
+            ->get();
+    }
+
+    #[Computed]
+    public function membresiasSocio()
+    {
+        if (!$this->id_socio) {
+            return collect();
+        }
+
+        return SocioMembresia::with('membresia')
+            ->where('id_socio', $this->id_socio)
+            ->where('estado', '!=', 'CAN')
+            ->get();
+    }
+
+    #[Computed]
+    public function cuotasFijasAdicionalesSocio()
+    {
+        if (!$this->id_socio) {
+            return collect();
+        }
+
+        return SocioCuota::with(['cuota', 'locker'])
+            ->where('id_socio', $this->id_socio)
+            ->whereHas('cuota', function ($q) {
+                $q->whereNull('clave_membresia')->orWhere('clave_membresia', '');
+            })
+            ->get();
+    }
+
+    #[Computed]
+    public function todasCuotasFijasSocio()
+    {
+        if (!$this->id_socio) {
+            return collect();
+        }
+
+        return SocioCuota::with(['cuota', 'locker'])
+            ->where('id_socio', $this->id_socio)
+            ->get();
+    }
+
+    #[Computed]
+    public function lockersDisponibles()
+    {
+        return Locker::where('estado_actual', LockersConstants::ENUM_ESTADO_LOCKER[0])
+            ->orderBy('seccion')
+            ->orderBy('numero')
+            ->get();
+    }
+
+    #[Computed]
+    public function advertenciaCapacidadIntegrantes(): ?string
+    {
+        if ($this->tipo_tarea !== TareaProgramada::TIPO_REACTIVACION_INTEGRANTE || !$this->id_socio) {
+            return null;
+        }
+
+        $capacidad = app(\App\Services\SocioService::class)->evaluarCapacidadIntegrantes((int) $this->id_socio);
+        return $capacidad['permitido'] ? null : ($capacidad['motivo'] ?? 'El socio no tiene cupo disponible para reactivar integrantes.');
+    }
+
+    #[Computed]
+    public function advertenciaIntegrantes(): ?array
+    {
+        if (!$this->id_socio || !in_array($this->tipo_tarea, [
+            TareaProgramada::TIPO_BAJA_TEMPORAL_SOCIO,
+            TareaProgramada::TIPO_CAMBIO_MEMBRESIA,
+            TareaProgramada::TIPO_BAJA_MEMBRESIA,
+        ], true)) {
+            return null;
+        }
+
+        $integrantesActivos = IntegrantesSocio::where('id_socio', $this->id_socio)
+            ->orderBy('id')
+            ->get();
+
+        if ($integrantesActivos->isEmpty()) {
+            return null;
+        }
+
+        $socioService = app(\App\Services\SocioService::class);
+        $totalIntegrantes = $integrantesActivos->count();
+
+        if ($this->tipo_tarea === TareaProgramada::TIPO_BAJA_TEMPORAL_SOCIO) {
+            if ($this->membresiasSocio->isEmpty()) {
+                return null;
+            }
+
+            $claveMayorCosto = $socioService->obtenerMembresiaMayorCosto($this->id_socio, $this->membresiasSocio);
+            if (!$claveMayorCosto || !$socioService->esMembresiaIndividual($claveMayorCosto)) {
+                return null;
+            }
+
+            return [
+                'tipo'     => 'ELIMINACION_TOTAL',
+                'cantidad' => $totalIntegrantes,
+                'mensaje'  => "Advertencia de pérdida de integrantes: En Baja Temporal el socio conservará únicamente su membresía de mayor costo ({$claveMayorCosto}), la cual es INDIVIDUAL, por lo que al ejecutarse la tarea se darán de baja automáticamente sus {$totalIntegrantes} integrante(s) activo(s) (y sus casilleros pasarán al titular).",
+            ];
+        }
+
+        $clavesActuales = $this->membresiasSocio->pluck('clave_membresia')->values()->toArray();
+        $clavesResultantes = [];
+
+        if ($this->tipo_tarea === TareaProgramada::TIPO_CAMBIO_MEMBRESIA) {
+            if (empty($this->nueva_clave)) {
+                return null;
+            }
+
+            if (!empty($this->clave_anterior)) {
+                $clavesResultantes = array_map(
+                    fn($clave) => $clave === $this->clave_anterior ? $this->nueva_clave : $clave,
+                    $clavesActuales
+                );
+                if (!in_array($this->nueva_clave, $clavesResultantes, true)) {
+                    $clavesResultantes[] = $this->nueva_clave;
+                }
+                $clavesResultantes = array_values(array_unique($clavesResultantes));
+            } elseif (count($clavesActuales) <= 1) {
+                $clavesResultantes = [$this->nueva_clave];
+            } else {
+                return null;
+            }
+        } else {
+            if (empty($this->clave_membresia) || count($clavesActuales) < 2) {
+                return null;
+            }
+
+            $clavesResultantes = array_values(array_filter(
+                $clavesActuales,
+                fn($clave) => $clave !== $this->clave_membresia
+            ));
+        }
+
+        if (empty($clavesResultantes)) {
+            return null;
+        }
+
+        $individualesCount = 0;
+        foreach ($clavesResultantes as $clave) {
+            if (!$socioService->esMembresiaIndividual((string) $clave)) {
+                return null;
+            }
+            $individualesCount++;
+        }
+
+        if ($individualesCount < 2) {
+            return [
+                'tipo'     => 'ELIMINACION_TOTAL',
+                'cantidad' => $totalIntegrantes,
+                'mensaje'  => "Advertencia de pérdida de integrantes: Al quedar únicamente con 1 membresía INDIVIDUAL, al ejecutarse esta tarea se darán de baja automáticamente los {$totalIntegrantes} integrante(s) activo(s) del socio (y sus casilleros pasarán al titular).",
+            ];
+        }
+
+        if ($totalIntegrantes > 1) {
+            $excedentes = $totalIntegrantes - 1;
+            $primero = trim("{$integrantesActivos->first()->nombre_integrante} {$integrantesActivos->first()->apellido_p_integrante}");
+
+            return [
+                'tipo'     => 'REDUCCION_DOBLE_INDIVIDUAL',
+                'cantidad' => $excedentes,
+                'mensaje'  => "Advertencia de Doble Membresía Individual: Solo se permite 1 familiar. Al ejecutarse se conservará al 1° integrante registrado ({$primero}) y se darán de baja los {$excedentes} integrante(s) adicional(es).",
+            ];
+        }
+
+        return null;
     }
 
     // =========================================================================
@@ -187,7 +418,7 @@ class TareasProgramadas extends Component
             ], auth()->id());
 
             session()->flash('success', "Tarea #{$tarea->id} ({$tarea->tipo_tarea}) programada exitosamente.");
-            $this->resetCampos();
+            $this->resetCampos(false);
         } catch (Throwable $e) {
             session()->flash('fail', 'Error al programar tarea: ' . $e->getMessage());
         }
@@ -275,6 +506,7 @@ class TareasProgramadas extends Component
 
             case TareaProgramada::TIPO_BAJA_INTEGRANTE:
             case TareaProgramada::TIPO_REACTIVACION_INTEGRANTE:
+                $rules['id_socio'] = 'nullable|integer';
                 $rules['id_integrante'] = 'required|integer';
                 break;
 
@@ -284,6 +516,12 @@ class TareasProgramadas extends Component
                 $rules['nueva_clave'] = 'required|string|different:clave_anterior';
                 break;
 
+            case TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA:
+                $rules['id_socio'] = 'required|integer';
+                $rules['clave_membresia'] = 'required|string';
+                $rules['nuevo_estado_membresia'] = ['required', Rule::in(['MEN', 'INA'])];
+                break;
+
             case TareaProgramada::TIPO_ASIGNACION_MEMBRESIA:
             case TareaProgramada::TIPO_BAJA_MEMBRESIA:
                 $rules['id_socio'] = 'required|integer';
@@ -291,13 +529,22 @@ class TareasProgramadas extends Component
                 break;
 
             case TareaProgramada::TIPO_BAJA_CUOTA_FIJA:
-                $rules['id_socio_cuota'] = 'required|integer';
+                $rules['id_socio'] = 'nullable|integer';
+                if (!empty($this->id_socio_cuotas)) {
+                    $rules['id_socio_cuotas'] = 'required|array|min:1';
+                    $rules['id_socio_cuotas.*'] = 'integer';
+                } elseif ($this->id_socio_cuota !== null) {
+                    $rules['id_socio_cuota'] = 'required|integer';
+                } else {
+                    $rules['id_socio_cuotas'] = 'required|array|min:1';
+                }
                 break;
 
             case TareaProgramada::TIPO_ASIGNACION_CUOTA_FIJA:
                 $rules['id_socio'] = 'required|integer';
                 $rules['id_cuota'] = 'required|integer';
                 $rules['nuevo_monto'] = 'nullable|numeric|min:0';
+                $rules['id_locker'] = 'nullable|integer';
                 break;
 
             case TareaProgramada::TIPO_ACTUALIZACION_MONTO_CUOTA:
@@ -307,6 +554,7 @@ class TareasProgramadas extends Component
                 break;
 
             case TareaProgramada::TIPO_ACTUALIZACION_CUOTA_PERSONALIZADA:
+                $rules['id_socio'] = 'nullable|integer';
                 $rules['id_socio_cuota'] = 'required|integer';
                 $rules['nuevo_monto'] = 'required|numeric|min:0';
                 $rules['posicion_texto'] = ['required', Rule::in(['izquierda', 'derecha'])];
@@ -324,66 +572,89 @@ class TareasProgramadas extends Component
     {
         $nombreActor = auth()->user()?->name ?? 'Usuario de Sistemas';
         $actor = 'Sistemas (' . $nombreActor . ')';
+        $motivoLimpio = ($this->motivo !== null && trim($this->motivo) !== '') ? trim($this->motivo) : null;
+        $cuotasIds = !empty($this->id_socio_cuotas)
+            ? array_values(array_unique(array_map('intval', array_filter($this->id_socio_cuotas))))
+            : ($this->id_socio_cuota ? [(int) $this->id_socio_cuota] : []);
+
+        $payloadBajaCuotas = [
+            'id_socio'        => $this->id_socio,
+            'id_socio_cuotas' => $cuotasIds,
+            'motivo'          => $motivoLimpio ?? 'Baja de cuota fija agendada',
+            'actor'           => $actor,
+        ];
+        if (count($cuotasIds) === 1) {
+            $payloadBajaCuotas['id_socio_cuota'] = $cuotasIds[0];
+        }
 
         return match ($this->tipo_tarea) {
             TareaProgramada::TIPO_BAJA_TEMPORAL_SOCIO => [
                 'id_socio' => $this->id_socio,
-                'motivo'   => $this->motivo ?? 'Baja temporal agendada en Sistemas',
+                'motivo'   => $motivoLimpio ?? 'Baja temporal agendada en Sistemas',
                 'actor'    => $actor,
             ],
             TareaProgramada::TIPO_BAJA_DEFINITIVA_SOCIO => [
                 'id_socio' => $this->id_socio,
-                'motivo'   => $this->motivo ?? 'Baja definitiva agendada en Sistemas',
+                'motivo'   => $motivoLimpio ?? 'Baja definitiva agendada en Sistemas',
                 'actor'    => $actor,
             ],
             TareaProgramada::TIPO_REACTIVACION_SOCIO => [
                 'id_socio'          => $this->id_socio,
-                'claves_membresias' => array_values(array_filter([$this->clave_membresia])),
+                'claves_membresias' => [],
+                'motivo'            => $motivoLimpio ?? 'Reactivación de socio agendada en Sistemas',
                 'actor'             => $actor,
             ],
             TareaProgramada::TIPO_BAJA_INTEGRANTE => [
                 'id_integrante' => $this->id_integrante,
-                'motivo'        => $this->motivo ?? 'Baja de integrante agendada',
+                'motivo'        => $motivoLimpio ?? 'Baja de integrante agendada',
                 'actor'         => $actor,
             ],
             TareaProgramada::TIPO_REACTIVACION_INTEGRANTE => [
                 'id_integrante' => $this->id_integrante,
+                'motivo'        => $motivoLimpio,
                 'actor'         => $actor,
             ],
             TareaProgramada::TIPO_CAMBIO_MEMBRESIA => [
+                'id_socio'       => $this->id_socio,
+                'clave_anterior' => $this->clave_anterior,
+                'nueva_clave'    => $this->nueva_clave,
+                'motivo'         => $motivoLimpio,
+                'actor'          => $actor,
+            ],
+            TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA => [
                 'id_socio'        => $this->id_socio,
-                'clave_anterior'  => $this->clave_anterior,
-                'nueva_clave'     => $this->nueva_clave,
+                'clave_membresia' => $this->clave_membresia,
+                'nuevo_estado'    => $this->nuevo_estado_membresia,
+                'motivo'          => $motivoLimpio,
                 'actor'           => $actor,
             ],
             TareaProgramada::TIPO_ASIGNACION_MEMBRESIA => [
                 'id_socio'        => $this->id_socio,
                 'clave_membresia' => $this->clave_membresia,
                 'estado'          => 'MEN',
+                'motivo'          => $motivoLimpio,
                 'actor'           => $actor,
             ],
             TareaProgramada::TIPO_BAJA_MEMBRESIA => [
                 'id_socio'        => $this->id_socio,
                 'clave_membresia' => $this->clave_membresia,
-                'motivo'          => $this->motivo ?? 'Baja de membresía agendada',
+                'motivo'          => $motivoLimpio ?? 'Baja de membresía agendada',
                 'actor'           => $actor,
             ],
-            TareaProgramada::TIPO_BAJA_CUOTA_FIJA => [
-                'id_socio_cuota' => $this->id_socio_cuota,
-                'motivo'         => $this->motivo ?? 'Baja de cuota fija agendada',
-                'actor'          => $actor,
-            ],
+            TareaProgramada::TIPO_BAJA_CUOTA_FIJA => $payloadBajaCuotas,
             TareaProgramada::TIPO_ASIGNACION_CUOTA_FIJA => [
                 'id_socio'            => $this->id_socio,
                 'id_cuota'            => $this->id_cuota,
                 'monto_personalizado' => $this->nuevo_monto,
-                'id_locker'           => $this->id_locker,
+                'id_locker'           => $this->id_locker ?: null,
+                'motivo'              => $motivoLimpio,
                 'actor'               => $actor,
             ],
             TareaProgramada::TIPO_ACTUALIZACION_MONTO_CUOTA,
             TareaProgramada::TIPO_ACTUALIZAR_CUOTA => [
                 'id_cuota'    => $this->id_cuota,
                 'nuevo_monto' => $this->nuevo_monto,
+                'motivo'      => $motivoLimpio,
                 'actor'       => $actor,
             ],
             TareaProgramada::TIPO_ACTUALIZACION_CUOTA_PERSONALIZADA => [
@@ -391,18 +662,20 @@ class TareasProgramadas extends Component
                 'nuevo_monto'    => $this->nuevo_monto,
                 'texto_concepto' => $this->texto_concepto,
                 'posicion_texto' => $this->posicion_texto,
+                'motivo'         => $motivoLimpio,
                 'actor'          => $actor,
             ],
             TareaProgramada::TIPO_CAMBIO_ESTADO_FIRMA => [
                 'id_socio'  => $this->id_socio,
                 'habilitar' => (bool)$this->habilitar_firma,
+                'motivo'    => $motivoLimpio,
                 'actor'     => $actor,
             ],
             default => throw new \InvalidArgumentException("Tipo de tarea desconocido: {$this->tipo_tarea}"),
         };
     }
 
-    public function resetCampos(): void
+    public function resetCampos(bool $incluirCiclo = true): void
     {
         $this->reset([
             'id_socio',
@@ -413,6 +686,7 @@ class TareasProgramadas extends Component
             'nueva_clave',
             'id_cuota',
             'id_socio_cuota',
+            'id_socio_cuotas',
             'nuevo_monto',
             'texto_concepto',
             'id_locker',
@@ -420,8 +694,11 @@ class TareasProgramadas extends Component
         ]);
         $this->habilitar_firma = true;
         $this->posicion_texto = 'izquierda';
-        $this->fecha_programada = now()->addHour()->format('Y-m-d\TH:i');
-        $this->ciclo_facturacion = now()->format('Y-m');
+        $this->nuevo_estado_membresia = 'INA';
+        if ($incluirCiclo) {
+            $this->fecha_programada = now()->addHour()->format('Y-m-d\TH:i');
+            $this->ciclo_facturacion = now()->format('Y-m');
+        }
     }
 
     public function render()

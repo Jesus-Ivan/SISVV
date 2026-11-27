@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Constants\LockersConstants;
 use App\Models\Cuota;
+use App\Models\Locker;
 use App\Models\MovimientoAuditoria;
 use App\Models\Socio;
 use App\Models\SocioCuota;
@@ -23,14 +25,15 @@ class CuotaService
 
     /**
      * Asigna una cuota fija a un socio, con opción de precio personalizado o casillero.
-     * Registra auditoría ASIGNACION_CUOTA_FIJA.
+     * Registra auditoría ASIGNACION_CUOTA_FIJA y, si el casillero está disponible, delega a LockerService.
      */
     public function asignarCuotaFija(
         int|Socio $socio,
         int|Cuota $cuota,
         ?float $montoPersonalizado = null,
         ?int $idLocker = null,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): SocioCuota {
         if ($montoPersonalizado !== null && $montoPersonalizado < 0) {
             throw new InvalidArgumentException("El monto personalizado no puede ser negativo: {$montoPersonalizado}");
@@ -39,7 +42,23 @@ class CuotaService
         $socioModel = $socio instanceof Socio ? $socio : Socio::withTrashed()->findOrFail($socio);
         $cuotaModel = $cuota instanceof Cuota ? $cuota : Cuota::findOrFail($cuota);
 
-        return DB::transaction(function () use ($socioModel, $cuotaModel, $montoPersonalizado, $idLocker, $actor) {
+        return DB::transaction(function () use ($socioModel, $cuotaModel, $montoPersonalizado, $idLocker, $actor, $motivo) {
+            $locker = null;
+            if ($idLocker !== null) {
+                $locker = Locker::where('id_locker', $idLocker)->lockForUpdate()->first();
+                if (!$locker) {
+                    throw new InvalidArgumentException("El locker #{$idLocker} no existe.");
+                }
+
+                $estaEnMantenimiento = $locker->estado_actual === LockersConstants::ENUM_ESTADO_LOCKER[2];
+                $ocupadoPorOtroSocio = $locker->estado_actual === LockersConstants::ENUM_ESTADO_LOCKER[1]
+                    && (int) $locker->id_socio_actual !== (int) $socioModel->id;
+
+                if ($estaEnMantenimiento || $ocupadoPorOtroSocio) {
+                    throw new LogicException("El locker #{$locker->numero} ({$locker->seccion}) no está disponible (estado actual: {$locker->estado_actual}).");
+                }
+            }
+
             $socioCuota = SocioCuota::create([
                 'id_socio'            => $socioModel->id,
                 'id_cuota'            => $cuotaModel->id,
@@ -47,8 +66,29 @@ class CuotaService
                 'monto_personalizado' => $montoPersonalizado !== null ? round($montoPersonalizado, 2) : null,
                 'texto_concepto'      => null,
                 'posicion_texto'      => null,
-                'auto_delete'         => false,
             ]);
+
+            if ($locker !== null && $locker->estado_actual === LockersConstants::ENUM_ESTADO_LOCKER[0]) {
+                $miembroSeleccionado = [
+                    'id_socio'      => $socioModel->id,
+                    'id_integrante' => null,
+                    'nombre'        => $socioModel->nombre ?? '',
+                    'apellido_p'    => $socioModel->apellido_p ?? '',
+                    'apellido_m'    => $socioModel->apellido_m ?? '',
+                ];
+                $usuarioLocker = mb_substr($actor ?? (auth()->check() ? auth()->user()->name : 'Sistema'), 0, 50);
+                $obsLocker = mb_substr($this->resolverMotivo($motivo, "Asignación de cuota fija: {$cuotaModel->descripcion}"), 0, 255);
+
+                $this->lockerService->asignarLocker(
+                    (string) $locker->seccion,
+                    (string) $locker->numero,
+                    $miembroSeleccionado,
+                    $usuarioLocker,
+                    $obsLocker,
+                    $socioCuota->id,
+                    false
+                );
+            }
 
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_ASIGNACION_CUOTA_FIJA,
@@ -67,7 +107,7 @@ class CuotaService
                     'monto_personalizado' => $socioCuota->monto_personalizado,
                     'descripcion_cuota'   => $cuotaModel->descripcion,
                 ],
-                descripcion: "Asignación de cuota fija: {$cuotaModel->descripcion}"
+                descripcion: $this->resolverMotivo($motivo, "Asignación de cuota fija: {$cuotaModel->descripcion}")
             );
 
             return $socioCuota;
@@ -123,7 +163,7 @@ class CuotaService
                 usuarioNombre: $actor,
                 datosAnteriores: $datosAnteriores,
                 datosNuevos: ['deleted_at' => now()->toDateTimeString()],
-                descripcion: $motivo ?? "Baja de cuota fija #{$sc->id}"
+                descripcion: $this->resolverMotivo($motivo, "Baja de cuota fija #{$sc->id}")
             );
         });
     }
@@ -135,7 +175,8 @@ class CuotaService
     public function actualizarMontoCuota(
         int|Cuota $cuota,
         float $nuevoMonto,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): Cuota {
         if ($nuevoMonto < 0) {
             throw new InvalidArgumentException("El monto de la cuota no puede ser negativo: {$nuevoMonto}");
@@ -143,7 +184,7 @@ class CuotaService
 
         $cuotaModel = $cuota instanceof Cuota ? $cuota : Cuota::findOrFail($cuota);
 
-        return DB::transaction(function () use ($cuotaModel, $nuevoMonto, $actor) {
+        return DB::transaction(function () use ($cuotaModel, $nuevoMonto, $actor, $motivo) {
             $montoAnterior = (float) $cuotaModel->monto;
             $montoNuevo = round($nuevoMonto, 2);
 
@@ -178,10 +219,86 @@ class CuotaService
                 usuarioNombre: $actor,
                 datosAnteriores: $datosAnteriores,
                 datosNuevos: $datosNuevos,
-                descripcion: "Actualización de monto de catálogo para cuota #{$cuotaModel->id} ({$cuotaModel->descripcion}) de \${$montoAnterior} a \${$cuotaModel->monto}"
+                descripcion: $this->resolverMotivo(
+                    $motivo,
+                    "Actualización de monto de catálogo para cuota #{$cuotaModel->id} ({$cuotaModel->descripcion}) de \${$montoAnterior} a \${$cuotaModel->monto}"
+                )
             );
 
             return $cuotaModel;
+        });
+    }
+
+    /**
+     * Actualiza descripción, tipo y/o monto de una cuota en el catálogo general.
+     * Registra auditoría ACTUALIZACION_MONTO_CUOTA y/o ACTUALIZACION_CUOTA_CATALOGO según los cambios realizados.
+     */
+    public function actualizarCuotaCatalogo(
+        int|Cuota $cuota,
+        string $descripcion,
+        string $tipo,
+        float $monto,
+        ?string $actor = null,
+        ?string $motivo = null
+    ): Cuota {
+        if ($monto < 0) {
+            throw new InvalidArgumentException("El monto de la cuota no puede ser negativo: {$monto}");
+        }
+
+        $descripcionLimpia = trim($descripcion);
+        $tipoLimpio = trim($tipo);
+
+        if ($descripcionLimpia === '' || $tipoLimpio === '') {
+            throw new InvalidArgumentException("La descripción y el tipo de la cuota son obligatorios.");
+        }
+
+        $cuotaModel = $cuota instanceof Cuota ? $cuota : Cuota::findOrFail($cuota);
+
+        return DB::transaction(function () use ($cuotaModel, $descripcionLimpia, $tipoLimpio, $monto, $actor, $motivo) {
+            if (round((float) $cuotaModel->monto, 2) !== round($monto, 2)) {
+                $cuotaModel = $this->actualizarMontoCuota($cuotaModel, $monto, $actor, $motivo);
+            }
+
+            $cambioDescripcion = trim((string) $cuotaModel->descripcion) !== $descripcionLimpia;
+            $cambioTipo = trim((string) $cuotaModel->tipo) !== $tipoLimpio;
+
+            if ($cambioDescripcion || $cambioTipo) {
+                $datosAnteriores = [
+                    'id'          => $cuotaModel->id,
+                    'descripcion' => $cuotaModel->descripcion,
+                    'tipo'        => $cuotaModel->tipo,
+                    'monto'       => (float) $cuotaModel->monto,
+                ];
+
+                $cuotaModel->descripcion = $descripcionLimpia;
+                $cuotaModel->tipo = $tipoLimpio;
+                $cuotaModel->save();
+
+                $datosNuevos = [
+                    'id'          => $cuotaModel->id,
+                    'descripcion' => $cuotaModel->descripcion,
+                    'tipo'        => $cuotaModel->tipo,
+                    'monto'       => (float) $cuotaModel->monto,
+                ];
+
+                $this->auditoriaService->registrarMovimiento(
+                    tipoMovimiento: MovimientoAuditoria::TIPO_ACTUALIZACION_CUOTA_CATALOGO,
+                    entidadTipo: 'Cuota',
+                    entidadId: $cuotaModel->id,
+                    idSocio: null,
+                    socioNombre: null,
+                    idUsuario: auth()->id() ?? null,
+                    usuarioNombre: $actor,
+                    datosAnteriores: $datosAnteriores,
+                    datosNuevos: $datosNuevos,
+                    descripcion: $this->resolverMotivo(
+                        $motivo,
+                        "Actualización de catálogo para cuota #{$cuotaModel->id}: {$datosAnteriores['descripcion']} ({$datosAnteriores['tipo']}) -> {$cuotaModel->descripcion} ({$cuotaModel->tipo})"
+                    )
+                );
+            }
+
+            return $cuotaModel->fresh();
         });
     }
 
@@ -194,7 +311,8 @@ class CuotaService
         ?float $nuevoMonto,
         ?string $textoConcepto = null,
         ?string $posicionTexto = null,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): SocioCuota {
         if ($nuevoMonto !== null && $nuevoMonto < 0) {
             throw new InvalidArgumentException("El monto personalizado no puede ser negativo: {$nuevoMonto}");
@@ -206,7 +324,7 @@ class CuotaService
 
         $sc = $socioCuota instanceof SocioCuota ? $socioCuota : SocioCuota::findOrFail($socioCuota);
 
-        return DB::transaction(function () use ($sc, $nuevoMonto, $textoConcepto, $posicionTexto, $actor) {
+        return DB::transaction(function () use ($sc, $nuevoMonto, $textoConcepto, $posicionTexto, $actor, $motivo) {
             // Normalizar valores previos y nuevos para detectar si hubo cambios reales
             $montoAnterior = $sc->monto_personalizado !== null ? round((float) $sc->monto_personalizado, 2) : null;
             $montoNuevo = $nuevoMonto !== null ? round((float) $nuevoMonto, 2) : null;
@@ -262,10 +380,15 @@ class CuotaService
                 usuarioNombre: $actor ?? (auth()->check() ? auth()->user()->name : 'Sistema'),
                 datosAnteriores: $datosAnteriores,
                 datosNuevos: $datosNuevos,
-                descripcion: "Actualización de tarifa/concepto personalizado para cuota fija #{$sc->id}{$cuotaDesc}"
+                descripcion: $this->resolverMotivo($motivo, "Actualización de tarifa/concepto personalizado para cuota fija #{$sc->id}{$cuotaDesc}")
             );
 
             return $sc;
         });
+    }
+
+    protected function resolverMotivo(?string $motivo, string $porDefecto): string
+    {
+        return ($motivo !== null && trim($motivo) !== '') ? trim($motivo) : $porDefecto;
     }
 }

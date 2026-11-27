@@ -42,21 +42,21 @@ class ProcesarTareasProgramadas extends Command
         $timestamp = now()->toIso8601String();
 
         $this->info("[{$timestamp}] Iniciando procesamiento de tareas programadas fuera de ciclo...");
-        Log::info('tareas:procesar: Iniciando ejecución de tareas programadas fuera de ciclo.');
+        Log::channel('sistemas')->info('tareas:procesar: Iniciando ejecución de tareas programadas fuera de ciclo.');
 
         try {
             $totalProcesadas = $tareaService->procesarTareasPendientesFueraDeCiclo();
             $duracion = round(microtime(true) - $inicio, 2);
 
             $this->info("Procesamiento completado con éxito. Total de tareas procesadas: {$totalProcesadas} ({$duracion}s).");
-            Log::info("tareas:procesar: Ejecución completada exitosamente. Tareas procesadas: {$totalProcesadas} en {$duracion}s.");
+            Log::channel('sistemas')->info("tareas:procesar: Ejecución completada exitosamente. Tareas procesadas: {$totalProcesadas} en {$duracion}s.");
 
             return self::SUCCESS;
         } catch (Throwable $e) {
             $duracion = round(microtime(true) - $inicio, 2);
 
             $this->error("Error crítico durante tareas:procesar ({$duracion}s): " . $e->getMessage());
-            Log::error("tareas:procesar: Falló la ejecución de tareas programadas: " . $e->getMessage(), [
+            Log::channel('sistemas')->error("tareas:procesar: Falló la ejecución de tareas programadas: " . $e->getMessage(), [
                 'exception' => $e,
                 'trace' => $e->getTraceAsString(),
             ]);

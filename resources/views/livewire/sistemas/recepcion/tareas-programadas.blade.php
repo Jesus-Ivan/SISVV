@@ -99,39 +99,117 @@
                     Parámetros de la Tarea: {{ $this->tiposTareaDisponibles[$tipo_tarea] ?? $tipo_tarea }}
                 </h4>
 
+                {{-- Recordatorio visual permanente para Baja de Membresía Específica --}}
+                @if ($tipo_tarea === \App\Models\TareaProgramada::TIPO_BAJA_MEMBRESIA)
+                    <div class="flex items-start p-3 mb-4 text-sm text-amber-800 border border-amber-300 rounded-lg bg-amber-50 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700" role="alert">
+                        <svg class="flex-shrink-0 inline w-4 h-4 me-3 mt-0.5" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
+                            <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
+                        </svg>
+                        <div>
+                            <span class="font-semibold">Recordatorio:</span> Este tipo de tarea solo aplica para socios que cuentan con <strong>más de 1 membresía activa</strong>. Si desea suspender la única membresía del socio, utilice <em>Baja Temporal</em> o <em>Baja Definitiva</em>.
+                        </div>
+                    </div>
+
+                    @if ($id_socio && $this->socioSeleccionado && $this->membresiasSocio->count() < 2)
+                        <div class="flex items-start p-3 mb-4 text-sm text-red-800 border border-red-300 rounded-lg bg-red-50 dark:bg-red-900/30 dark:text-red-300 dark:border-red-700" role="alert">
+                            <svg class="flex-shrink-0 inline w-4 h-4 me-3 mt-0.5" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
+                                <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
+                            </svg>
+                            <div>
+                                El socio #{{ $id_socio }} cuenta actualmente con <strong>{{ $this->membresiasSocio->count() }}</strong> membresía(s) activa(s). No es posible dar de baja su única membresía.
+                            </div>
+                        </div>
+                    @endif
+                @endif
+
+                {{-- Advertencia automática sobre pérdida/reducción de integrantes en cambio o baja de membresía --}}
+                @if ($this->advertenciaIntegrantes)
+                    <div class="flex items-start p-3 mb-4 text-sm text-red-800 border border-red-300 rounded-lg bg-red-50 dark:bg-red-900/30 dark:text-red-300 dark:border-red-700" role="alert">
+                        <svg class="flex-shrink-0 inline w-4 h-4 me-3 mt-0.5" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
+                            <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
+                        </svg>
+                        <div>
+                            <span class="font-semibold">Impacto en Integrantes:</span> {{ $this->advertenciaIntegrantes['mensaje'] }}
+                        </div>
+                    </div>
+                @endif
+
+                {{-- Bloqueo / advertencia por capacidad de integrantes al reactivar integrante --}}
+                @if ($this->advertenciaCapacidadIntegrantes)
+                    <div class="flex items-start p-3 mb-4 text-sm text-red-800 border border-red-300 rounded-lg bg-red-50 dark:bg-red-900/30 dark:text-red-300 dark:border-red-700" role="alert">
+                        <svg class="flex-shrink-0 inline w-4 h-4 me-3 mt-0.5" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
+                            <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
+                        </svg>
+                        <div>
+                            <span class="font-semibold">Restricción de Cupo de Integrantes:</span> {{ $this->advertenciaCapacidadIntegrantes }}
+                        </div>
+                    </div>
+                @endif
+
                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {{-- Input de Socio --}}
-                    @if (in_array($tipo_tarea, [
-                        \App\Models\TareaProgramada::TIPO_BAJA_TEMPORAL_SOCIO,
-                        \App\Models\TareaProgramada::TIPO_BAJA_DEFINITIVA_SOCIO,
-                        \App\Models\TareaProgramada::TIPO_REACTIVACION_SOCIO,
-                        \App\Models\TareaProgramada::TIPO_CAMBIO_MEMBRESIA,
-                        \App\Models\TareaProgramada::TIPO_ASIGNACION_MEMBRESIA,
-                        \App\Models\TareaProgramada::TIPO_BAJA_MEMBRESIA,
-                        \App\Models\TareaProgramada::TIPO_ASIGNACION_CUOTA_FIJA,
-                        \App\Models\TareaProgramada::TIPO_CAMBIO_ESTADO_FIRMA,
+                    {{-- Input reactivo de Socio --}}
+                    @if (!in_array($tipo_tarea, [
+                        \App\Models\TareaProgramada::TIPO_ACTUALIZACION_MONTO_CUOTA,
+                        \App\Models\TareaProgramada::TIPO_ACTUALIZAR_CUOTA,
                     ]))
                         <div>
                             <label for="id_socio" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                ID de Socio <span class="text-red-500">*</span>
+                                ID de Socio
+                                @if (!in_array($tipo_tarea, [
+                                    \App\Models\TareaProgramada::TIPO_BAJA_INTEGRANTE,
+                                    \App\Models\TareaProgramada::TIPO_REACTIVACION_INTEGRANTE,
+                                    \App\Models\TareaProgramada::TIPO_BAJA_CUOTA_FIJA,
+                                    \App\Models\TareaProgramada::TIPO_ACTUALIZACION_CUOTA_PERSONALIZADA,
+                                ]))
+                                    <span class="text-red-500">*</span>
+                                @endif
                             </label>
-                            <input type="number" id="id_socio" wire:model="id_socio" placeholder="Ej. 1024"
+                            <input type="number" id="id_socio" wire:model.live.debounce.300ms="id_socio" placeholder="Ej. 1024"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white" />
+                            @if ($id_socio)
+                                @if ($this->socioSeleccionado)
+                                    <p class="mt-1 text-xs text-green-700 dark:text-green-400">
+                                        Socio: {{ trim("{$this->socioSeleccionado->nombre} {$this->socioSeleccionado->apellido_p} {$this->socioSeleccionado->apellido_m}") }}
+                                        @if ($this->socioSeleccionado->trashed())
+                                            <span class="font-semibold text-red-600 dark:text-red-400">(Eliminado)</span>
+                                        @endif
+                                    </p>
+                                @else
+                                    <p class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                                        No se encontró un socio con el ID #{{ $id_socio }}.
+                                    </p>
+                                @endif
+                            @endif
                             @error('id_socio') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
                     @endif
 
-                    {{-- Input de Integrante --}}
+                    {{-- Selector de Integrante dependiente de Socio --}}
                     @if (in_array($tipo_tarea, [
                         \App\Models\TareaProgramada::TIPO_BAJA_INTEGRANTE,
                         \App\Models\TareaProgramada::TIPO_REACTIVACION_INTEGRANTE,
                     ]))
                         <div>
                             <label for="id_integrante" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                ID de Integrante <span class="text-red-500">*</span>
+                                Integrante <span class="text-red-500">*</span>
                             </label>
-                            <input type="number" id="id_integrante" wire:model="id_integrante" placeholder="ID Integrante"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white" />
+                            <select id="id_integrante" wire:model="id_integrante"
+                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
+                                @if (!$id_socio)
+                                    <option value="">Ingrese primero el ID de Socio</option>
+                                @elseif ($this->integrantesSocio->isEmpty())
+                                    <option value="">
+                                        Sin integrantes {{ $tipo_tarea === \App\Models\TareaProgramada::TIPO_REACTIVACION_INTEGRANTE ? 'en baja' : 'activos' }} para este socio
+                                    </option>
+                                @else
+                                    <option value="">Seleccione un integrante</option>
+                                    @foreach ($this->integrantesSocio as $integrante)
+                                        <option value="{{ $integrante->id }}">
+                                            #{{ $integrante->id }} - {{ trim("{$integrante->nombre_integrante} {$integrante->apellido_p_integrante} {$integrante->apellido_m_integrante}") }} ({{ $integrante->parentesco ?? 'Integrante' }})
+                                        </option>
+                                    @endforeach
+                                @endif
+                            </select>
                             @error('id_integrante') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
                     @endif
@@ -142,12 +220,20 @@
                             <label for="clave_anterior" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
                                 Clave Membresía Actual <span class="text-red-500">*</span>
                             </label>
-                            <select id="clave_anterior" wire:model="clave_anterior"
+                            <select id="clave_anterior" wire:model.live="clave_anterior"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
                                 <option value="">Seleccione Clave Actual</option>
-                                @foreach ($this->catalogoMembresias as $mem)
-                                    <option value="{{ $mem->clave }}">{{ $mem->clave }} - {{ $mem->descripcion }}</option>
-                                @endforeach
+                                @if ($id_socio && $this->membresiasSocio->isNotEmpty())
+                                    @foreach ($this->membresiasSocio as $sm)
+                                        <option value="{{ $sm->clave_membresia }}" @disabled($sm->estado === 'ANU')>
+                                            {{ $sm->clave_membresia }} - {{ $sm->membresia?->descripcion ?? $sm->clave_membresia }} ({{ $sm->estado }})@if($sm->estado === 'ANU') — Bloqueada por anualidad @endif
+                                        </option>
+                                    @endforeach
+                                @else
+                                    @foreach ($this->catalogoMembresias as $mem)
+                                        <option value="{{ $mem->clave }}">{{ $mem->clave }} - {{ $mem->descripcion }}</option>
+                                    @endforeach
+                                @endif
                             </select>
                             @error('clave_anterior') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
@@ -155,7 +241,7 @@
                             <label for="nueva_clave" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
                                 Nueva Clave Membresía <span class="text-red-500">*</span>
                             </label>
-                            <select id="nueva_clave" wire:model="nueva_clave"
+                            <select id="nueva_clave" wire:model.live="nueva_clave"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
                                 <option value="">Seleccione Nueva Clave</option>
                                 @foreach ($this->catalogoMembresias as $mem)
@@ -166,24 +252,57 @@
                         </div>
                     @endif
 
-                    {{-- Input Clave Membresía Única --}}
+                    {{-- Input Clave Membresía Única (sin REACTIVACION_SOCIO) --}}
                     @if (in_array($tipo_tarea, [
                         \App\Models\TareaProgramada::TIPO_ASIGNACION_MEMBRESIA,
                         \App\Models\TareaProgramada::TIPO_BAJA_MEMBRESIA,
-                        \App\Models\TareaProgramada::TIPO_REACTIVACION_SOCIO,
+                        \App\Models\TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA,
                     ]))
                         <div>
                             <label for="clave_membresia" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                Clave Membresía {{ $tipo_tarea === \App\Models\TareaProgramada::TIPO_REACTIVACION_SOCIO ? '(Opcional)' : '*' }}
+                                Clave Membresía <span class="text-red-500">*</span>
                             </label>
-                            <select id="clave_membresia" wire:model="clave_membresia"
+                            <select id="clave_membresia" wire:model.live="clave_membresia"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
-                                <option value="">Seleccione Membresía</option>
-                                @foreach ($this->catalogoMembresias as $mem)
-                                    <option value="{{ $mem->clave }}">{{ $mem->clave }} - {{ $mem->descripcion }}</option>
-                                @endforeach
+                                @if (in_array($tipo_tarea, [
+                                    \App\Models\TareaProgramada::TIPO_BAJA_MEMBRESIA,
+                                    \App\Models\TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA,
+                                ]))
+                                    @if (!$id_socio)
+                                        <option value="">Ingrese primero el ID de Socio</option>
+                                    @elseif ($this->membresiasSocio->isEmpty())
+                                        <option value="">El socio no tiene membresías activas</option>
+                                    @else
+                                        <option value="">Seleccione Membresía del Socio</option>
+                                        @foreach ($this->membresiasSocio as $sm)
+                                            <option value="{{ $sm->clave_membresia }}" @disabled($sm->estado === 'ANU')>
+                                                {{ $sm->clave_membresia }} - {{ $sm->membresia?->descripcion ?? $sm->clave_membresia }} ({{ $sm->estado }})@if($sm->estado === 'ANU') — Bloqueada por anualidad @endif
+                                            </option>
+                                        @endforeach
+                                    @endif
+                                @else
+                                    <option value="">Seleccione Membresía</option>
+                                    @foreach ($this->catalogoMembresias as $mem)
+                                        <option value="{{ $mem->clave }}">{{ $mem->clave }} - {{ $mem->descripcion }}</option>
+                                    @endforeach
+                                @endif
                             </select>
                             @error('clave_membresia') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+                        </div>
+                    @endif
+
+                    {{-- Nuevo Estado de Membresía (CAMBIO_ESTADO_MEMBRESIA) --}}
+                    @if ($tipo_tarea === \App\Models\TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA)
+                        <div>
+                            <label for="nuevo_estado_membresia" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                                Nuevo Estado Operativo <span class="text-red-500">*</span>
+                            </label>
+                            <select id="nuevo_estado_membresia" wire:model="nuevo_estado_membresia"
+                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
+                                <option value="INA">INA - Inactiva</option>
+                                <option value="MEN">MEN - Activa Mensual</option>
+                            </select>
+                            @error('nuevo_estado_membresia') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
                     @endif
 
@@ -208,17 +327,65 @@
                         </div>
                     @endif
 
-                    {{-- Input ID SocioCuota --}}
-                    @if (in_array($tipo_tarea, [
-                        \App\Models\TareaProgramada::TIPO_BAJA_CUOTA_FIJA,
-                        \App\Models\TareaProgramada::TIPO_ACTUALIZACION_CUOTA_PERSONALIZADA,
-                    ]))
+                    {{-- Selector Múltiple de Cuotas Fijas Adicionales (BAJA_CUOTA_FIJA) --}}
+                    @if ($tipo_tarea === \App\Models\TareaProgramada::TIPO_BAJA_CUOTA_FIJA)
+                        <div class="md:col-span-2 lg:col-span-2">
+                            <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                                Cuotas Fijas Adicionales a Dar de Baja <span class="text-red-500">*</span>
+                            </label>
+                            @if (!$id_socio)
+                                <div class="p-3 text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-gray-300">
+                                    Ingrese el ID de Socio para visualizar sus cuotas fijas adicionales activas.
+                                </div>
+                            @elseif ($this->cuotasFijasAdicionalesSocio->isEmpty())
+                                <div class="p-3 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg dark:bg-amber-900/30 dark:border-amber-700 dark:text-amber-300">
+                                    El socio #{{ $id_socio }} no tiene cuotas fijas adicionales activas (las cuotas ligadas a membresía están protegidas).
+                                </div>
+                            @else
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3 bg-gray-50 border border-gray-200 rounded-lg max-h-48 overflow-y-auto dark:bg-gray-700 dark:border-gray-600">
+                                    @foreach ($this->cuotasFijasAdicionalesSocio as $sc)
+                                        <label wire:key="cuota-adic-{{ $sc->id }}" for="cuota_socio_{{ $sc->id }}" class="flex items-start gap-2 p-2 rounded border border-gray-200 bg-white dark:bg-gray-800 dark:border-gray-600 cursor-pointer hover:bg-blue-50 dark:hover:bg-gray-600">
+                                            <input type="checkbox" id="cuota_socio_{{ $sc->id }}" wire:model="id_socio_cuotas" value="{{ $sc->id }}"
+                                                class="mt-0.5 w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600" />
+                                            <span class="text-xs text-gray-800 dark:text-gray-200">
+                                                <strong>#{{ $sc->id }}</strong> - {{ $sc->cuota?->descripcion }}
+                                                <span class="block text-gray-500 dark:text-gray-400">
+                                                    ${{ number_format((float) ($sc->monto_personalizado ?? $sc->cuota?->monto ?? 0), 2) }}
+                                                    @if ($sc->locker)
+                                                        · Locker #{{ $sc->locker->numero }} ({{ $sc->locker->seccion }})
+                                                    @endif
+                                                </span>
+                                            </span>
+                                        </label>
+                                    @endforeach
+                                </div>
+                            @endif
+                            @error('id_socio_cuotas') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+                            @error('id_socio_cuota') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+                        </div>
+                    @endif
+
+                    {{-- Selector de Cuota de Socio (ACTUALIZACION_CUOTA_PERSONALIZADA) --}}
+                    @if ($tipo_tarea === \App\Models\TareaProgramada::TIPO_ACTUALIZACION_CUOTA_PERSONALIZADA)
                         <div>
                             <label for="id_socio_cuota" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                ID Registro Cuota Socio (`socios_cuotas.id`) <span class="text-red-500">*</span>
+                                Cuota Fija del Socio <span class="text-red-500">*</span>
                             </label>
-                            <input type="number" id="id_socio_cuota" wire:model="id_socio_cuota" placeholder="ID socio_cuota"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white" />
+                            <select id="id_socio_cuota" wire:model="id_socio_cuota"
+                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
+                                @if (!$id_socio)
+                                    <option value="">Ingrese primero el ID de Socio</option>
+                                @elseif ($this->todasCuotasFijasSocio->isEmpty())
+                                    <option value="">El socio no tiene cuotas fijas activas</option>
+                                @else
+                                    <option value="">Seleccione cuota del socio</option>
+                                    @foreach ($this->todasCuotasFijasSocio as $sc)
+                                        <option value="{{ $sc->id }}">
+                                            #{{ $sc->id }} - {{ $sc->cuota?->descripcion }} (${{ number_format((float) ($sc->monto_personalizado ?? $sc->cuota?->monto ?? 0), 2) }})
+                                        </option>
+                                    @endforeach
+                                @endif
+                            </select>
                             @error('id_socio_cuota') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
                     @endif
@@ -240,14 +407,21 @@
                         </div>
                     @endif
 
-                    {{-- Locker (Asignación Cuota Fija) --}}
+                    {{-- Locker Disponible (Asignación Cuota Fija) --}}
                     @if ($tipo_tarea === \App\Models\TareaProgramada::TIPO_ASIGNACION_CUOTA_FIJA)
                         <div>
                             <label for="id_locker" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                ID Locker (Opcional)
+                                Locker Disponible (Opcional)
                             </label>
-                            <input type="number" id="id_locker" wire:model="id_locker" placeholder="ID Locker"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white" />
+                            <select id="id_locker" wire:model="id_locker"
+                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white">
+                                <option value="">Sin casillero (No aplica)</option>
+                                @foreach ($this->lockersDisponibles as $locker)
+                                    <option value="{{ $locker->id_locker }}">
+                                        {{ $locker->seccion }} - #{{ $locker->numero }} (ID {{ $locker->id_locker }})
+                                    </option>
+                                @endforeach
+                            </select>
                             @error('id_locker') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
                     @endif
@@ -307,13 +481,21 @@
             </div>
 
             {{-- Botón Enviar --}}
+            @php
+                $bloquearBajaUnicaMembresia = $tipo_tarea === \App\Models\TareaProgramada::TIPO_BAJA_MEMBRESIA
+                    && $id_socio
+                    && $this->socioSeleccionado
+                    && $this->membresiasSocio->count() < 2;
+                $bloquearCapacidadIntegrantes = $tipo_tarea === \App\Models\TareaProgramada::TIPO_REACTIVACION_INTEGRANTE
+                    && $this->advertenciaCapacidadIntegrantes !== null;
+            @endphp
             <div class="flex justify-end gap-2">
-                <button type="button" wire:click="resetCampos"
+                <button type="button" wire:click="resetCampos(true)"
                     class="text-gray-900 bg-white border border-gray-300 focus:outline-none hover:bg-gray-100 focus:ring-4 focus:ring-gray-100 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-gray-800 dark:text-white dark:border-gray-600 dark:hover:bg-gray-700 dark:hover:border-gray-600 dark:focus:ring-gray-700">
                     Limpiar
                 </button>
-                <button type="submit" wire:loading.attr="disabled"
-                    class="text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-blue-600 dark:hover:bg-blue-700 focus:outline-none dark:focus:ring-blue-800">
+                <button type="submit" wire:loading.attr="disabled" @if($bloquearBajaUnicaMembresia || $bloquearCapacidadIntegrantes) disabled @endif
+                    class="text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-2.5 dark:bg-blue-600 dark:hover:bg-blue-700 focus:outline-none dark:focus:ring-blue-800 disabled:opacity-50 disabled:cursor-not-allowed">
                     <span wire:loading.remove>Agendar Tarea</span>
                     <span wire:loading>Agendando...</span>
                 </button>
@@ -407,8 +589,12 @@
                             @if (!empty($tarea->payload))
                                 <span class="font-mono bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded">
                                     @foreach ($tarea->payload as $k => $v)
-                                        @if ($k !== 'actor' && !is_array($v))
-                                            <strong>{{ $k }}:</strong> {{ $v }}
+                                        @if ($k !== 'actor')
+                                            @if (is_array($v) && !empty($v))
+                                                <strong>{{ $k }}:</strong> [{{ implode(', ', array_map(fn($item) => is_scalar($item) ? $item : json_encode($item), $v)) }}]
+                                            @elseif (!is_array($v) && $v !== null && $v !== '')
+                                                <strong>{{ $k }}:</strong> {{ $v }}
+                                            @endif
                                         @endif
                                     @endforeach
                                 </span>

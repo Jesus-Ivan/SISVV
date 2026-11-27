@@ -201,13 +201,16 @@ class Alta extends Component
      */
     public function setInitialState(Socio $socio)
     {
-        //Verificar si el socio tiene alguna membresia cancelada temporal
-        $membresia_cancelada = SocioMembresia::where([
-            ['id_socio', '=', $socio->id],
-            ['estado', '=', 'CAN'],
-        ])->first();
-        if ($membresia_cancelada)
+        // Verificar si el socio está en baja temporal (sin ninguna membresía activa)
+        $tieneActiva = SocioMembresia::where('id_socio', $socio->id)
+            ->where('estado', '!=', 'CAN')
+            ->exists();
+        $tieneCancelada = SocioMembresia::where('id_socio', $socio->id)
+            ->where('estado', 'CAN')
+            ->exists();
+        if (!$tieneActiva && $tieneCancelada) {
             throw new Exception('Accion: ' . $socio->id . ' Cancelada Temporal.', 1);
+        }
 
         $this->reset();
         //Limpiar tabla

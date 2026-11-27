@@ -60,7 +60,7 @@ class AuditoriaEdgeCasesTest extends TestCase
         $user = $this->crearUsuarioPrueba('Operador 17 Tipos');
 
         $tipos = MovimientoAuditoria::TIPOS_VALIDOS;
-        $this->assertCount(18, $tipos, 'Debe haber 17 tipos de movimientos canónicos más alias.');
+        $this->assertCount(26, $tipos, 'Debe haber 26 tipos de movimientos válidos.');
 
         foreach ($tipos as $indice => $tipo) {
             $entidadId = "ENT-" . ($indice + 1) . "-" . uniqid();

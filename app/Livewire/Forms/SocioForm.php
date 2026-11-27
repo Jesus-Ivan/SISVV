@@ -299,8 +299,13 @@ class SocioForm extends Form
      */
     public function eliminar_integrante(array $integrante_eliminar, ?Collection $lockers = null)
     {
+        $idIntegrante = $integrante_eliminar['id'] ?? null;
+        if (!$idIntegrante || !IntegrantesSocio::find($idIntegrante)) {
+            return;
+        }
+
         $integranteService = app(IntegranteService::class);
-        $integranteService->darDeBaja($integrante_eliminar['id'], 'Baja de integrante desde formulario de socio');
+        $integranteService->darDeBaja($idIntegrante, 'Baja de integrante desde formulario de socio');
     }
 
     //Finalizar registro del socio y guardar toda la informacion, junto con los integrantes
@@ -319,49 +324,51 @@ class SocioForm extends Form
 
         $validated = $this->validate($reglas);
 
-        //Iniciamos transaccion
-        DB::transaction(function () use ($validated) {
-            //Guardamos la imagen y obtenemos la ruta relativa
-            if ($this->img_path) {
-                $validated['img_path'] = $this->img_path->store('fotos', 'public');
-            }
-            //Retiramos los campos que no pertenecen al modelo Socio
-            unset($validated['clave_membresia'], $validated['claves_membresia']);
-            //Creamos el socio
-            $socio = Socio::create($validated);
+        if ($this->img_path) {
+            $validated['img_path'] = $this->img_path->store('fotos', 'public');
+        }
 
-            //Obtenemos las cuotas MEN del catalogo para cada membresia seleccionada
-            $cuotasPorClave = collect($this->claves_membresia)
-                ->map(fn($clave) => Cuota::where('clave_membresia', $clave)->where('tipo', 'MEN')->first())
-                ->filter()
-                ->sortByDesc('monto');
+        unset($validated['clave_membresia'], $validated['claves_membresia']);
 
-            //Cada membresía → socios_membresias (estado MEN) + socios_cuotas
-            foreach ($cuotasPorClave as $cuota) {
-                SocioMembresia::create([
-                    'id_socio'        => $socio->id,
-                    'clave_membresia' => $cuota->clave_membresia,
-                    'estado'          => 'MEN',
-                ]);
-                SocioCuota::create([
-                    'id_socio'    => $socio->id,
-                    'id_cuota'    => $cuota->id,
-                    'auto_delete' => true,
-                ]);
+        $integrantesPreparados = [];
+        foreach ($this->integrantes as $integrante) {
+            $ruta = null;
+            if (!empty($integrante['img_path_integrante']) && is_object($integrante['img_path_integrante'])) {
+                $ruta = $integrante['img_path_integrante']->store('fotos/integrantes', 'public');
+            } elseif (!empty($integrante['img_path_integrante']) && is_string($integrante['img_path_integrante'])) {
+                $ruta = $integrante['img_path_integrante'];
             }
 
-            //Creamos cada uno de los miembros del socio
-            foreach ($this->integrantes as $integrante) {
-                $this->crearIntegranteBD($integrante, $socio->id);
-            }
-            //Limpiamos la pagina
-            $this->reset();
-        });
+            $integrantesPreparados[] = [
+                'nombre_integrante'     => $integrante['nombre_integrante'],
+                'apellido_p_integrante' => $integrante['apellido_p_integrante'],
+                'apellido_m_integrante' => $integrante['apellido_m_integrante'] ?? null,
+                'fecha_nac'             => $integrante['fecha_nac'] ?? null,
+                'parentesco'            => $integrante['parentesco'] ?? null,
+                'img_path_integrante'   => $ruta,
+                'tel_integrante'        => $integrante['tel_integrante'] ?? null,
+            ];
+        }
+
+        $actor = auth()->user()?->name ?? 'Recepción';
+
+        app(SocioService::class)->registrarSocio(
+            $validated,
+            $this->claves_membresia,
+            $integrantesPreparados,
+            $actor
+        );
+
+        $this->reset();
     }
 
     //Crea un miembro de forma temporal(utilizado en la vista socios-nuevo.blade.php)
     public function crearMiembro()
     {
+        if (!$this->registro_permitido) {
+            throw new \Exception('La configuración actual de membresías no permite registrar integrantes.');
+        }
+
         if ($this->esDobleIndividual() && count($this->integrantes) >= 1) {
             throw new \Exception('Con dos membresías individuales solo se permite registrar un familiar.');
         }
@@ -382,7 +389,7 @@ class SocioForm extends Form
         array_push($this->integrantes, $validated);
 
         //Limpiamos los campos 
-        $this->reset('nombre_integrante', 'apellido_p_integrante', 'apellido_m_integrante', 'img_path_integrante', 'fecha_nacimiento', 'parentesco', 'tel_integrante');
+        $this->reset('nombre_integrante', 'apellido_p_integrante', 'apellido_m_integrante', 'img_path_integrante', 'fecha_nac', 'parentesco', 'tel_integrante');
     }
     //Elimina un miembro de memoria (utilizado en la vista socios-nuevo.blade.php)
     public function quitarMiembro($temp)
@@ -432,17 +439,16 @@ class SocioForm extends Form
 
             // 3. Refrescar estado interno del formulario con el estado final en BD
             $this->setSocio($this->socio->fresh());
+            $this->setIntegrantes($this->socio->fresh());
         }, 3);
     }
 
     //Este metodo sirve para registrar un integrante, hacia un socio existente
     public function registerIntegrante()
     {
-        if ($this->esDobleIndividual()) {
-            $existentes = IntegrantesSocio::where('id_socio', $this->socio->id)->count();
-            if ($existentes >= 1) {
-                throw new \Exception('Con dos membresías individuales solo se permite registrar un familiar.');
-            }
+        $capacidad = app(SocioService::class)->evaluarCapacidadIntegrantes($this->socio);
+        if (!$capacidad['permitido']) {
+            throw new \Exception($capacidad['motivo'] ?? 'La configuración actual de membresías no permite registrar integrantes.');
         }
 
         //Validamos las entradas
@@ -496,7 +502,7 @@ class SocioForm extends Form
             //Comprobar si la membresia es individual, sin importar la clave
             if (strpos($membresia->descripcion, "INDIVIDUAL")) {
                 //Limpiamos los campos
-                $this->reset('nombre_integrante', 'apellido_p_integrante', 'apellido_m_integrante', 'img_path_integrante', 'fecha_nacimiento', 'parentesco', 'integrantes');
+                $this->reset('nombre_integrante', 'apellido_p_integrante', 'apellido_m_integrante', 'img_path_integrante', 'fecha_nac', 'parentesco', 'integrantes');
                 //Deshabilitamos el registro de miembros el formulario
                 $this->registro_permitido = false;
             } else {

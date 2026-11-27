@@ -195,8 +195,7 @@ class CargosNuevo extends Component
                 'tipo' => $cuota['tipo'],
                 'clave_membresia' => $cuota['clave_membresia'],
             ],
-            'locker' => null,
-            'auto_delete' => false
+            'locker' => null
         ];
     }
 

@@ -136,6 +136,13 @@ class Milestone2InvariantsStressTest extends TestCase
         $socioService = app(SocioService::class);
         $socio = $this->createTestSocio();
 
+        // Sembrar membresía base activa para que 'ALB' sea una membresía adicional legítima
+        SocioMembresia::create([
+            'id_socio' => $socio->id,
+            'clave_membresia' => 'IND',
+            'estado' => 'MEN',
+        ]);
+
         $socioService->asignarMembresia($socio, 'ALB', 'MEN', $this->adminUser->name);
 
         $auditExtra = MovimientoAuditoria::where('id_socio', $socio->id)
@@ -146,6 +153,7 @@ class Milestone2InvariantsStressTest extends TestCase
         $this->assertNotNull($auditExtra);
         $this->assertEquals('MANUAL', $auditExtra->origen);
         $this->assertEquals('SocioMembresia', $auditExtra->entidad_tipo);
+        $this->assertEquals([['clave_membresia' => 'IND', 'estado' => 'MEN']], $auditExtra->datos_anteriores['membresias']);
         $this->assertEquals('ALB', $auditExtra->datos_nuevos['clave_membresia']);
 
         $socioService->bajaMembresia($socio, 'ALB', 'Baja membresia extra', $this->adminUser->name);

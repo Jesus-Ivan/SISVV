@@ -31,7 +31,7 @@ class ListaSocios extends Component
     public function restoreSocio($id)
     {
         $socioService = app(SocioService::class);
-        $socioService->reactivar($id, [], 'Reactivación desde lista de socios');
+        $socioService->reactivar($id, [], auth()->user()?->name, 'Reactivación desde lista de socios');
     }
 
     // Alterna la autorización de firma a un socio (habilitar / deshabilitar)

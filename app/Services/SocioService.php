@@ -3,14 +3,17 @@
 namespace App\Services;
 
 use App\Constants\LockersConstants;
+use App\Models\Anualidad;
 use App\Models\Cuota;
+use App\Models\IntegrantesSocio;
 use App\Models\Locker;
+use App\Models\Membresias;
 use App\Models\MovimientoAuditoria;
 use App\Models\Socio;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use LogicException;
 
@@ -18,18 +21,85 @@ class SocioService
 {
     public function __construct(
         protected ?AuditoriaService $auditoriaService = null,
-        protected ?LockerService $lockerService = null
+        protected ?LockerService $lockerService = null,
+        protected ?IntegranteService $integranteService = null
     ) {
         $this->auditoriaService = $auditoriaService ?? app(AuditoriaService::class);
         $this->lockerService = $lockerService ?? app(LockerService::class);
+        $this->integranteService = $integranteService ?? app(IntegranteService::class);
     }
 
     /**
-     * Da de baja temporal al socio:
-     * - Establece membresías activas en 'CAN'.
+     * Registra un nuevo socio junto con sus membresías iniciales, cuotas recurrentes e integrantes.
+     * Garantiza el alta en socios_membresias para todas las claves seleccionadas (incluso sin cuota MEN)
+     * y emite el registro de auditoría ALTA_SOCIO.
+     */
+    public function registrarSocio(
+        array $datosSocio,
+        array $clavesMembresias,
+        array $integrantes = [],
+        ?string $actor = null
+    ): Socio {
+        $claves = array_values(array_unique(array_filter(array_map(
+            fn($c) => trim((string) $c),
+            $clavesMembresias
+        ))));
+
+        if (empty($claves)) {
+            throw new InvalidArgumentException('Selecciona al menos una membresía para registrar al socio.');
+        }
+
+        return DB::transaction(function () use ($datosSocio, $claves, $integrantes, $actor) {
+            $socio = Socio::create($datosSocio);
+
+            foreach ($claves as $clave) {
+                SocioMembresia::create([
+                    'id_socio'        => $socio->id,
+                    'clave_membresia' => $clave,
+                    'estado'          => 'MEN',
+                ]);
+
+                $cuota = $this->resolverCuotaRecurrenteParaMembresia($clave, 'MEN');
+                if ($cuota) {
+                    $this->crearCuotaMembresia($socio->id, $cuota->id);
+                }
+            }
+
+            foreach ($integrantes as $integrante) {
+                $this->integranteService->registrar($socio, $integrante, $actor);
+            }
+
+            $nombreCompleto = $this->obtenerNombreCompleto($socio);
+
+            $this->auditoriaService->registrarMovimiento(
+                tipoMovimiento: MovimientoAuditoria::TIPO_ALTA_SOCIO,
+                entidadTipo: 'Socio',
+                entidadId: $socio->id,
+                idSocio: $socio->id,
+                socioNombre: $nombreCompleto,
+                idUsuario: auth()->id() ?? null,
+                usuarioNombre: $actor,
+                datosAnteriores: null,
+                datosNuevos: [
+                    'id'                => $socio->id,
+                    'nombre'            => $nombreCompleto,
+                    'membresias'        => $claves,
+                    'total_integrantes' => count($integrantes),
+                ],
+                descripcion: "Alta de nuevo socio: {$nombreCompleto}"
+            );
+
+            return $socio->fresh();
+        });
+    }
+
+    /**
+     * Da de baja temporal al socio (idempotente):
+     * - Conserva únicamente la membresía de mayor costo en estado 'CAN' y elimina el resto.
      * - Libera casilleros asignados vía LockerService::bajaLocker.
-     * - Remueve cuotas de membresía en socios_cuotas.
+     * - Elimina TODAS las cuotas fijas activas en socios_cuotas (membresías, lockers y adicionales).
      * - Registra auditoría BAJA_TEMPORAL_MEMBRESIA.
+     * - Evalúa integrantes según la membresía remanente de mayor costo.
      */
     public function bajaTemporal(
         int|Socio $socio,
@@ -41,25 +111,33 @@ class SocioService
         DB::transaction(function () use ($socioModel, $motivo, $actor) {
             $nombreActor = $actor ?? (auth()->check() ? auth()->user()->name : 'Sistema');
 
-            // 1. Snapshot de membresías previas
+            // 1. Snapshot de membresías y cuotas previas
             $membresiasPrevias = SocioMembresia::where('id_socio', $socioModel->id)->get();
+            $cuotasPrevias = SocioCuota::where('id_socio', $socioModel->id)
+                ->get(['id', 'id_cuota', 'id_locker'])
+                ->map(fn($sc) => [
+                    'id'        => $sc->id,
+                    'id_cuota'  => $sc->id_cuota,
+                    'id_locker' => $sc->id_locker,
+                ])
+                ->toArray();
+
             $datosAnteriores = [
                 'membresias' => $membresiasPrevias->map(fn($m) => [
                     'clave_membresia' => $m->clave_membresia,
                     'estado'          => $m->estado,
                 ])->toArray(),
+                'cuotas' => $cuotasPrevias,
             ];
 
             // 2. Dejar únicamente la membresía de mayor costo en estado 'CAN', eliminar el resto
             $claveMayorCosto = $this->obtenerMembresiaMayorCosto($socioModel->id, $membresiasPrevias);
 
             if ($claveMayorCosto) {
-                // Eliminar todas las membresías del socio excepto la de mayor costo
                 SocioMembresia::where('id_socio', $socioModel->id)
                     ->where('clave_membresia', '!=', $claveMayorCosto)
                     ->delete();
 
-                // Asegurar que la de mayor costo quede con estado CAN
                 SocioMembresia::updateOrCreate(
                     ['id_socio' => $socioModel->id, 'clave_membresia' => $claveMayorCosto],
                     ['estado' => 'CAN']
@@ -71,10 +149,8 @@ class SocioService
             // 3. Liberar casilleros del socio
             $this->liberarLockersDeSocio($socioModel->id, $nombreActor, $motivo ?? 'Baja temporal del socio');
 
-            // 4. Eliminar cuotas de membresía de socios_cuotas
-            SocioCuota::where('id_socio', $socioModel->id)
-                ->whereIn('id_cuota', Cuota::whereNotNull('clave_membresia')->pluck('id'))
-                ->delete();
+            // 4. Eliminar TODAS las cuotas fijas activas del socio en socios_cuotas (membresías, lockers y adicionales)
+            SocioCuota::where('id_socio', $socioModel->id)->delete();
 
             // 5. Registrar en bitácora de auditoría
             $this->auditoriaService->registrarMovimiento(
@@ -89,13 +165,18 @@ class SocioService
                 datosNuevos: ['estado' => 'CAN', 'clave_membresia' => $claveMayorCosto],
                 descripcion: $motivo ?? 'Baja temporal de membresía(s) del socio'
             );
+
+            // 6. Verificar si la membresía remanente (de mayor costo) es individual para dar de baja integrantes
+            $this->sincronizarIntegrantesSegunMembresiasActivas($socioModel, $nombreActor, $motivo, true);
         });
     }
 
     /**
-     * Da de baja definitiva al socio:
+     * Da de baja definitiva al socio (Regla Q1):
+     * - Conserva intactas socios_membresias (en su estado original), integrantes_socios y cuotas no-locker.
      * - Libera casilleros asignados vía LockerService::bajaLocker.
-     * - Ejecuta soft delete del modelo Socio.
+     * - Elimina únicamente de socios_cuotas las cuotas de casillero (con y sin id_locker).
+     * - Ejecuta soft delete únicamente sobre el modelo Socio.
      * - Registra auditoría BAJA_DEFINITIVA_SOCIO.
      */
     public function bajaDefinitiva(
@@ -112,13 +193,34 @@ class SocioService
         DB::transaction(function () use ($socioModel, $motivo, $actor) {
             $nombreActor = $actor ?? (auth()->check() ? auth()->user()->name : 'Sistema');
 
-            // 1. Liberar casilleros del socio
+            $membresiasConservadas = SocioMembresia::where('id_socio', $socioModel->id)
+                ->get(['clave_membresia', 'estado'])
+                ->map(fn($m) => [
+                    'clave_membresia' => $m->clave_membresia,
+                    'estado'          => $m->estado,
+                ])
+                ->toArray();
+
+            // 1. Liberar casilleros asignados al socio
             $this->liberarLockersDeSocio($socioModel->id, $nombreActor, $motivo ?? 'Baja definitiva del socio');
 
-            // 2. Ejecutar soft delete del socio
+            // 2. Eliminar de socios_cuotas únicamente las cuotas de casillero (con o sin id_locker)
+            $queryCuotasLocker = SocioCuota::where('id_socio', $socioModel->id)
+                ->where(function ($q) {
+                    $q->whereNotNull('id_locker')
+                        ->orWhereHas('cuota', function ($c) {
+                            $c->where('descripcion', 'like', '%LOCKER%')
+                                ->orWhere('tipo', 'like', '%LOC%');
+                        });
+                });
+
+            $idsCuotasLockerEliminadas = (clone $queryCuotasLocker)->pluck('id')->all();
+            $queryCuotasLocker->delete();
+
+            // 3. Ejecutar soft delete únicamente del socio
             $socioModel->delete();
 
-            // 3. Registrar auditoría
+            // 4. Registrar auditoría
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_DEFINITIVA_SOCIO,
                 entidadTipo: 'Socio',
@@ -127,8 +229,14 @@ class SocioService
                 socioNombre: $this->obtenerNombreCompleto($socioModel),
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $actor,
-                datosAnteriores: ['deleted_at' => null],
-                datosNuevos: ['deleted_at' => now()->toDateTimeString()],
+                datosAnteriores: [
+                    'deleted_at' => null,
+                    'membresias' => $membresiasConservadas,
+                ],
+                datosNuevos: [
+                    'deleted_at'               => now()->toDateTimeString(),
+                    'cuotas_locker_eliminadas' => $idsCuotasLockerEliminadas,
+                ],
                 descripcion: $motivo ?? 'Baja definitiva del socio'
             );
         });
@@ -137,74 +245,115 @@ class SocioService
     /**
      * Reactiva a un socio en baja temporal o eliminado suavemente:
      * - Restaura socio si estaba soft-deleted.
-     * - Establece membresías en estado activo ('MEN') o crea nuevas.
-     * - Crea cuota mensual en socios_cuotas para la membresía principal.
+     * - Protege estados 'ANU' e 'INA': cuando no se especifican claves, solo convierte 'CAN' -> 'MEN'.
+     * - Crea cuota mensual recurrente excluyendo cuotas de anualidad ('%ANU%').
      * - Registra auditoría REACTIVACION_SOCIO.
      */
     public function reactivar(
         int|Socio $socio,
         array $clavesMembresias = [],
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): Socio {
         $socioModel = $this->resolverSocio($socio, allowTrashed: true);
 
-        return DB::transaction(function () use ($socioModel, $clavesMembresias, $actor) {
+        return DB::transaction(function () use ($socioModel, $clavesMembresias, $actor, $motivo) {
             $estabaEliminado = $socioModel->trashed();
+            $deletedAtPrevio = $estabaEliminado ? $socioModel->deleted_at?->toDateTimeString() : null;
+
+            $membresiasActuales = SocioMembresia::where('id_socio', $socioModel->id)->get();
+            $membresiasPrevias = $membresiasActuales
+                ->map(fn($m) => [
+                    'clave_membresia' => $m->clave_membresia,
+                    'estado'          => $m->estado,
+                ])
+                ->values()
+                ->toArray();
+
+            $tieneCanceladas = $membresiasActuales->contains(fn($m) => $m->estado === 'CAN');
+
+            if (!$estabaEliminado && empty($clavesMembresias) && !$tieneCanceladas) {
+                throw new LogicException(
+                    "El socio #{$socioModel->id} ya se encuentra activo y no tiene membresías en estado 'CAN' para reactivar."
+                );
+            }
 
             // 1. Restaurar socio si estaba eliminado suavemente
             if ($estabaEliminado) {
                 $socioModel->restore();
             }
 
-            // 2. Reactivar o asignar membresías
+            // 2. Reactivar o asignar membresías respetando estados ANU/INA
             if (!empty($clavesMembresias)) {
-                foreach ($clavesMembresias as $clave) {
-                    SocioMembresia::updateOrCreate(
-                        ['id_socio' => $socioModel->id, 'clave_membresia' => $clave],
-                        ['estado' => 'MEN']
-                    );
-
-                    // Crear nueva cuota mensual en socios_cuotas a partir de la clave de membresía deseada
-                    $cuotaMEN = Cuota::where('clave_membresia', $clave)->where('tipo', 'MEN')->first()
-                        ?? Cuota::where('clave_membresia', $clave)->where('tipo', 'FIJA')->first()
-                        ?? Cuota::where('clave_membresia', $clave)->first()
-                        ?? Cuota::whereRaw('TRIM(clave_membresia) = ?', [trim($clave)])->first();
-
-                    if ($cuotaMEN) {
-                        $this->crearCuotaMembresia($socioModel->id, $cuotaMEN->id);
+                $mapaDestino = [];
+                foreach ($clavesMembresias as $k => $v) {
+                    if (is_string($k) && in_array(strtoupper(trim((string) $v)), ['MEN', 'INA', 'ANU'], true)) {
+                        $clave = trim($k);
+                        $estadoDest = strtoupper(trim((string) $v));
+                    } else {
+                        $clave = trim((string) $v);
+                        $estadoDest = 'MEN';
                     }
-                }
-            } else {
-                // Reactivar membresías existentes que estén en CAN
-                $membresiasCan = SocioMembresia::where('id_socio', $socioModel->id)
-                    ->where('estado', 'CAN')
-                    ->get();
-
-                foreach ($membresiasCan as $mb) {
-                    $mb->update(['estado' => 'MEN']);
-
-                    $cuotaMEN = Cuota::where('clave_membresia', $mb->clave_membresia)->where('tipo', 'MEN')->first()
-                        ?? Cuota::where('clave_membresia', $mb->clave_membresia)->where('tipo', 'FIJA')->first()
-                        ?? Cuota::where('clave_membresia', $mb->clave_membresia)->first()
-                        ?? Cuota::whereRaw('TRIM(clave_membresia) = ?', [trim($mb->clave_membresia)])->first();
-
-                    if ($cuotaMEN) {
-                        $this->crearCuotaMembresia($socioModel->id, $cuotaMEN->id);
+                    if ($clave !== '') {
+                        $mapaDestino[$clave] = $estadoDest;
                     }
                 }
 
-                if ($membresiasCan->isEmpty()) {
-                    $todas = SocioMembresia::where('id_socio', $socioModel->id)->get();
-                    foreach ($todas as $mb) {
-                        $mb->update(['estado' => 'MEN']);
-                        $cuotaMEN = Cuota::where('clave_membresia', $mb->clave_membresia)->where('tipo', 'MEN')->first()
-                            ?? Cuota::where('clave_membresia', $mb->clave_membresia)->first();
-                        if ($cuotaMEN) {
-                            $this->crearCuotaMembresia($socioModel->id, $cuotaMEN->id);
+                if (!empty($mapaDestino)) {
+                    // Limpiar membresías CAN previas que fueron sustituidas al reactivar
+                    SocioMembresia::where('id_socio', $socioModel->id)
+                        ->where('estado', 'CAN')
+                        ->whereNotIn('clave_membresia', array_keys($mapaDestino))
+                        ->delete();
+
+                    foreach ($mapaDestino as $clave => $estadoDest) {
+                        $existente = SocioMembresia::where('id_socio', $socioModel->id)
+                            ->where('clave_membresia', $clave)
+                            ->first();
+
+                        if ($existente && $existente->estado === 'ANU') {
+                            continue;
+                        }
+
+                        SocioMembresia::updateOrCreate(
+                            ['id_socio' => $socioModel->id, 'clave_membresia' => $clave],
+                            ['estado' => $estadoDest]
+                        );
+
+                        $cuotaRecurrente = $this->resolverCuotaRecurrenteParaMembresia($clave, $estadoDest);
+                        if ($cuotaRecurrente) {
+                            $this->crearCuotaMembresia($socioModel->id, $cuotaRecurrente->id);
                         }
                     }
                 }
+            } else {
+                foreach ($membresiasActuales as $mb) {
+                    if ($mb->estado === 'ANU') {
+                        // Nunca degradar anualidades activas ni crear cuota mensual
+                        continue;
+                    }
+
+                    $estadoObjetivo = $mb->estado === 'CAN' ? 'MEN' : $mb->estado;
+
+                    if ($mb->estado === 'CAN') {
+                        $mb->update(['estado' => 'MEN']);
+                    }
+
+                    $cuotaRecurrente = $this->resolverCuotaRecurrenteParaMembresia($mb->clave_membresia, $estadoObjetivo);
+                    if ($cuotaRecurrente) {
+                        $this->crearCuotaMembresia($socioModel->id, $cuotaRecurrente->id);
+                    }
+                }
             }
+
+            $membresiasFinales = SocioMembresia::where('id_socio', $socioModel->id)
+                ->where('estado', '!=', 'CAN')
+                ->get();
+
+            $estadosUnicos = $membresiasFinales->pluck('estado')->unique()->values()->toArray();
+            $estadoResumen = count($estadosUnicos) === 1
+                ? $estadosUnicos[0]
+                : (empty($estadosUnicos) ? 'MEN' : 'MIXTO');
 
             // 3. Registrar auditoría
             $this->auditoriaService->registrarMovimiento(
@@ -216,14 +365,19 @@ class SocioService
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $actor,
                 datosAnteriores: [
-                    'membresias'     => $socioModel->socioMembresias,
-                    'deleted_at' => $estabaEliminado ? $socioModel->deleted_at?->toDateTimeString() : null,
+                    'membresias' => $membresiasPrevias,
+                    'deleted_at' => $deletedAtPrevio,
                 ],
                 datosNuevos: [
-                    'membresias'     => $clavesMembresias,
-                    'deleted_at' => null,
+                    'membresias'         => $membresiasFinales->pluck('clave_membresia')->values()->toArray(),
+                    'membresias_detalle' => $membresiasFinales->map(fn($m) => [
+                        'clave_membresia' => $m->clave_membresia,
+                        'estado'          => $m->estado,
+                    ])->values()->toArray(),
+                    'estado'             => $estadoResumen,
+                    'deleted_at'         => null,
                 ],
-                descripcion: 'Reactivación de socio y membresía(s)'
+                descripcion: $this->resolverMotivo($motivo, 'Reactivación de socio y membresía(s)')
             );
 
             return $socioModel->fresh();
@@ -231,60 +385,83 @@ class SocioService
     }
 
     /**
-     * Cambia el tipo de membresía de un socio:
-     * - Actualiza de claveActual a claveNueva.
-     * - Intercambia cuota mensual en socios_cuotas.
-     * - Registra auditoría CAMBIO_TIPO_MEMBRESIA.
+     * Cambia el tipo de membresía de un socio (evitando duplicación, creaciones fantasma y sobrescritura de ANU).
      */
     public function cambiarMembresia(
         int|Socio $socio,
         string $claveActual,
         string $claveNueva,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null,
+        ?string $estadoDestino = null
     ): void {
         $socioModel = $this->resolverSocio($socio);
 
-        // Guard: Si la membresía actual y nueva son idénticas, no realizar mutación ni borrar registros
         if ($claveActual === $claveNueva) {
             return;
         }
 
-        DB::transaction(function () use ($socioModel, $claveActual, $claveNueva, $actor) {
-            // 1. Actualizar socios_membresias
+        DB::transaction(function () use ($socioModel, $claveActual, $claveNueva, $actor, $motivo, $estadoDestino) {
             $membresiaActual = SocioMembresia::where('id_socio', $socioModel->id)
                 ->where('clave_membresia', $claveActual)
                 ->first();
 
-            if ($membresiaActual) {
-                $membresiaActual->update([
-                    'clave_membresia' => $claveNueva,
-                    'estado'          => 'MEN',
-                ]);
-            } else {
-                SocioMembresia::create([
-                    'id_socio'        => $socioModel->id,
-                    'clave_membresia' => $claveNueva,
-                    'estado'          => 'MEN',
-                ]);
+            if (!$membresiaActual) {
+                throw new LogicException(
+                    "El socio #{$socioModel->id} no cuenta con la membresía '{$claveActual}' para realizar el cambio."
+                );
             }
 
-            // Asegurar que no quede rastro de claveActual
-            SocioMembresia::where('id_socio', $socioModel->id)
-                ->where('clave_membresia', $claveActual)
-                ->delete();
+            if ($membresiaActual->estado === 'ANU') {
+                throw new LogicException(
+                    "No se puede cambiar la membresía '{$claveActual}' del socio #{$socioModel->id} porque se encuentra en estado 'ANU' (Anualidad vigente)."
+                );
+            }
 
-            // 2. Intercambiar cuota en socios_cuotas
+            if ($membresiaActual->estado === 'CAN') {
+                throw new LogicException(
+                    "No se puede cambiar la membresía '{$claveActual}' del socio #{$socioModel->id} porque se encuentra cancelada ('CAN'). Reactive primero al socio."
+                );
+            }
+
+            $yaTieneNueva = SocioMembresia::where('id_socio', $socioModel->id)
+                ->where('clave_membresia', $claveNueva)
+                ->exists();
+
+            if ($yaTieneNueva) {
+                throw new LogicException(
+                    "El socio #{$socioModel->id} ya tiene asignada la membresía '{$claveNueva}'. No es posible duplicar membresías."
+                );
+            }
+
+            $estadoAnterior = $membresiaActual->estado;
+            $estadoFinal = $estadoDestino !== null
+                ? strtoupper(trim($estadoDestino))
+                : ($estadoAnterior === 'INA' ? 'INA' : 'MEN');
+
+            if (!in_array($estadoFinal, ['MEN', 'INA'], true)) {
+                throw new InvalidArgumentException("El estado destino '{$estadoFinal}' no es válido para cambio de membresía.");
+            }
+
+            // 1. Actualizar socios_membresias preservando unicidad
+            $membresiaActual->update([
+                'clave_membresia' => $claveNueva,
+                'estado'          => $estadoFinal,
+            ]);
+
+            // 2. Intercambiar cuota recurrente en socios_cuotas
             $cuotasViejas = Cuota::where('clave_membresia', $claveActual)->pluck('id');
             SocioCuota::where('id_socio', $socioModel->id)
                 ->whereIn('id_cuota', $cuotasViejas)
                 ->delete();
 
-            $cuotaNueva = Cuota::where('clave_membresia', $claveNueva)->where('tipo', 'MEN')->first()
-                ?? Cuota::where('clave_membresia', $claveNueva)->first();
-
+            $cuotaNueva = $this->resolverCuotaRecurrenteParaMembresia($claveNueva, $estadoFinal);
             if ($cuotaNueva) {
                 $this->crearCuotaMembresia($socioModel->id, $cuotaNueva->id);
             }
+
+            // 2.1 Sincronizar preventivamente anualidades futuras/programadas vigentes
+            $this->sincronizarAnualidadesVigentesPorCambioMembresia($socioModel->id, $claveActual, $claveNueva);
 
             // 3. Registrar auditoría
             $this->auditoriaService->registrarMovimiento(
@@ -295,10 +472,13 @@ class SocioService
                 socioNombre: $this->obtenerNombreCompleto($socioModel),
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $actor,
-                datosAnteriores: ['clave_membresia' => $claveActual],
-                datosNuevos: ['clave_membresia' => $claveNueva, 'estado' => 'MEN'],
-                descripcion: "Cambio de membresía de {$claveActual} a {$claveNueva}"
+                datosAnteriores: ['clave_membresia' => $claveActual, 'estado' => $estadoAnterior],
+                datosNuevos: ['clave_membresia' => $claveNueva, 'estado' => $estadoFinal],
+                descripcion: $this->resolverMotivo($motivo, "Cambio de membresía de {$claveActual} a {$claveNueva}")
             );
+
+            // 4. Ajustar integrantes según las membresías activas resultantes
+            $this->sincronizarIntegrantesSegunMembresiasActivas($socioModel, $actor, $motivo);
         });
     }
 
@@ -309,43 +489,134 @@ class SocioService
         int|Socio $socio,
         string $claveActual,
         string $claveNueva,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): void {
-        $this->cambiarMembresia($socio, $claveActual, $claveNueva, $actor);
+        $this->cambiarMembresia($socio, $claveActual, $claveNueva, $actor, $motivo);
     }
 
     /**
-     * Asigna una membresía adicional al socio (multi-membresía):
-     * - Crea/activa registro en socios_membresias.
-     * - Agrega cuota mensual correspondiente en socios_cuotas.
-     * - Registra auditoría ADQUISICION_MEMBRESIA_EXTRA.
+     * Cambia el estado operativo de una membresía existente entre 'MEN' e 'INA'.
+     * Bloquea mutaciones sobre membresías en 'ANU' o 'CAN' y registra auditoría CAMBIO_ESTADO_MEMBRESIA.
+     */
+    public function cambiarEstadoMembresia(
+        int|Socio $socio,
+        string $claveMembresia,
+        string $nuevoEstado,
+        ?string $actor = null,
+        ?string $motivo = null
+    ): SocioMembresia {
+        $socioModel = $this->resolverSocio($socio);
+        $estadoNuevo = strtoupper(trim($nuevoEstado));
+
+        if (!in_array($estadoNuevo, ['MEN', 'INA'], true)) {
+            throw new InvalidArgumentException("El nuevo estado '{$nuevoEstado}' debe ser 'MEN' o 'INA'.");
+        }
+
+        return DB::transaction(function () use ($socioModel, $claveMembresia, $estadoNuevo, $actor, $motivo) {
+            $membresia = SocioMembresia::where('id_socio', $socioModel->id)
+                ->where('clave_membresia', $claveMembresia)
+                ->first();
+
+            if (!$membresia) {
+                throw new LogicException(
+                    "El socio #{$socioModel->id} no cuenta con la membresía '{$claveMembresia}'."
+                );
+            }
+
+            if ($membresia->estado === 'ANU') {
+                throw new LogicException(
+                    "No se puede cambiar el estado de la membresía '{$claveMembresia}' del socio #{$socioModel->id} porque se encuentra en estado 'ANU' (Anualidad vigente)."
+                );
+            }
+
+            if ($membresia->estado === 'CAN') {
+                throw new LogicException(
+                    "No se puede cambiar el estado de la membresía '{$claveMembresia}' del socio #{$socioModel->id} porque se encuentra cancelada ('CAN'). Use Reactivación."
+                );
+            }
+
+            $estadoAnterior = $membresia->estado;
+            if ($estadoAnterior === $estadoNuevo) {
+                return $membresia;
+            }
+
+            $membresia->update(['estado' => $estadoNuevo]);
+
+            $cuotaDeseada = $this->resolverCuotaRecurrenteParaMembresia($claveMembresia, $estadoNuevo);
+            if ($cuotaDeseada) {
+                $this->crearCuotaMembresia($socioModel->id, $cuotaDeseada->id);
+            }
+
+            $this->auditoriaService->registrarMovimiento(
+                tipoMovimiento: MovimientoAuditoria::TIPO_CAMBIO_ESTADO_MEMBRESIA,
+                entidadTipo: 'SocioMembresia',
+                entidadId: $membresia->id,
+                idSocio: $socioModel->id,
+                socioNombre: $this->obtenerNombreCompleto($socioModel),
+                idUsuario: auth()->id() ?? null,
+                usuarioNombre: $actor,
+                datosAnteriores: [
+                    'clave_membresia' => $claveMembresia,
+                    'estado'          => $estadoAnterior,
+                ],
+                datosNuevos: [
+                    'clave_membresia' => $claveMembresia,
+                    'estado'          => $estadoNuevo,
+                ],
+                descripcion: $this->resolverMotivo(
+                    $motivo,
+                    "Cambio de estado de membresía {$claveMembresia} de {$estadoAnterior} a {$estadoNuevo}"
+                )
+            );
+
+            return $membresia->fresh();
+        });
+    }
+
+    /**
+     * Asigna una membresía adicional al socio (multi-membresía) evitando duplicar membresías activas.
      */
     public function asignarMembresia(
         int|Socio $socio,
         string $claveMembresia,
         string $estado = 'MEN',
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): SocioMembresia {
         $socioModel = $this->resolverSocio($socio);
 
-        return DB::transaction(function () use ($socioModel, $claveMembresia, $estado, $actor) {
+        return DB::transaction(function () use ($socioModel, $claveMembresia, $estado, $actor, $motivo) {
+            $existenteActiva = SocioMembresia::where('id_socio', $socioModel->id)
+                ->where('clave_membresia', $claveMembresia)
+                ->where('estado', '!=', 'CAN')
+                ->exists();
+
+            if ($existenteActiva) {
+                throw new LogicException(
+                    "El socio #{$socioModel->id} ya cuenta con la membresía activa '{$claveMembresia}'."
+                );
+            }
+
+            $membresiasPrevias = SocioMembresia::where('id_socio', $socioModel->id)
+                ->get(['clave_membresia', 'estado'])
+                ->map(fn($m) => [
+                    'clave_membresia' => $m->clave_membresia,
+                    'estado'          => $m->estado,
+                ])
+                ->values()
+                ->toArray();
+
             $membresia = SocioMembresia::updateOrCreate(
                 ['id_socio' => $socioModel->id, 'clave_membresia' => $claveMembresia],
                 ['estado' => $estado]
             );
 
-            // Si es activa (no cancelada ni anualidad diferida), crear cuota recurrente
-            if ($estado !== 'CAN' && $estado !== 'ANU') {
-                $cuota = Cuota::where('clave_membresia', $claveMembresia)->where('tipo', $estado)->first()
-                    ?? Cuota::where('clave_membresia', $claveMembresia)->where('tipo', 'MEN')->first()
-                    ?? Cuota::where('clave_membresia', $claveMembresia)->first();
-
-                if ($cuota) {
-                    $this->crearCuotaMembresia($socioModel->id, $cuota->id);
-                }
+            $cuota = $this->resolverCuotaRecurrenteParaMembresia($claveMembresia, $estado);
+            if ($cuota) {
+                $this->crearCuotaMembresia($socioModel->id, $cuota->id);
             }
 
-            // Registrar auditoría
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_ADQUISICION_MEMBRESIA_EXTRA,
                 entidadTipo: 'SocioMembresia',
@@ -354,12 +625,12 @@ class SocioService
                 socioNombre: $this->obtenerNombreCompleto($socioModel),
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $actor,
-                datosAnteriores: null,
+                datosAnteriores: ['membresias' => $membresiasPrevias],
                 datosNuevos: [
                     'clave_membresia' => $claveMembresia,
                     'estado'          => $estado,
                 ],
-                descripcion: "Adquisición de membresía extra: {$claveMembresia} (estado: {$estado})"
+                descripcion: $this->resolverMotivo($motivo, "Adquisición de membresía extra: {$claveMembresia} (estado: {$estado})")
             );
 
             return $membresia;
@@ -368,9 +639,10 @@ class SocioService
 
     /**
      * Da de baja una membresía específica de un socio:
-     * - Elimina registro en socios_membresias.
-     * - Remueve cuota asociada en socios_cuotas.
-     * - Registra auditoría BAJA_MEMBRESIA.
+     * - Valida existencia y protege membresías en estado 'ANU'.
+     * - Valida que el socio conserve al menos una membresía activa restante.
+     * - Elimina registro en socios_membresias y su cuota asociada en socios_cuotas.
+     * - Registra auditoría BAJA_MEMBRESIA y ajusta integrantes.
      */
     public function bajaMembresia(
         int|Socio $socio,
@@ -381,6 +653,35 @@ class SocioService
         $socioModel = $this->resolverSocio($socio);
 
         DB::transaction(function () use ($socioModel, $claveMembresia, $motivo, $actor) {
+            $membresiaObjetivo = SocioMembresia::where('id_socio', $socioModel->id)
+                ->where('clave_membresia', $claveMembresia)
+                ->first();
+
+            if (!$membresiaObjetivo) {
+                throw new LogicException(
+                    "El socio #{$socioModel->id} no cuenta con la membresía '{$claveMembresia}'."
+                );
+            }
+
+            if ($membresiaObjetivo->estado === 'ANU') {
+                throw new LogicException(
+                    "No se puede dar de baja la membresía '{$claveMembresia}' del socio #{$socioModel->id} porque se encuentra en estado 'ANU' (Anualidad vigente)."
+                );
+            }
+
+            $membresiasActivasRestantes = SocioMembresia::where('id_socio', $socioModel->id)
+                ->where('estado', '!=', 'CAN')
+                ->where('clave_membresia', '!=', $claveMembresia)
+                ->count();
+
+            if ($membresiasActivasRestantes < 1) {
+                throw new LogicException(
+                    "No se puede dar de baja la membresía '{$claveMembresia}' del socio #{$socioModel->id} porque es su única membresía activa disponible. Esta operación solo aplica para socios con más de 1 membresía."
+                );
+            }
+
+            $estadoPrevio = $membresiaObjetivo->estado;
+
             SocioMembresia::where('id_socio', $socioModel->id)
                 ->where('clave_membresia', $claveMembresia)
                 ->delete();
@@ -398,25 +699,27 @@ class SocioService
                 socioNombre: $this->obtenerNombreCompleto($socioModel),
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $actor,
-                datosAnteriores: ['clave_membresia' => $claveMembresia],
+                datosAnteriores: ['clave_membresia' => $claveMembresia, 'estado' => $estadoPrevio],
                 datosNuevos: null,
-                descripcion: $motivo ?? "Baja de membresía {$claveMembresia}"
+                descripcion: $this->resolverMotivo($motivo, "Baja de membresía {$claveMembresia}")
             );
+
+            $this->sincronizarIntegrantesSegunMembresiasActivas($socioModel, $actor, $motivo);
         });
     }
 
     /**
      * Alterna o establece el estado de autorización de firma a un socio.
-     * Registra auditoría ACTIVACION_FIRMA o DESACTIVACION_FIRMA.
      */
     public function cambiarEstadoFirma(
         int|Socio $socio,
         bool $habilitar,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): bool {
         $socioModel = $this->resolverSocio($socio);
 
-        return DB::transaction(function () use ($socioModel, $habilitar, $actor) {
+        return DB::transaction(function () use ($socioModel, $habilitar, $actor, $motivo) {
             $firmaAnterior = (bool) $socioModel->firma;
             $firmaNueva = (bool) $habilitar;
 
@@ -426,6 +729,10 @@ class SocioService
             $tipoMovimiento = $firmaNueva
                 ? MovimientoAuditoria::TIPO_ACTIVACION_FIRMA
                 : MovimientoAuditoria::TIPO_DESACTIVACION_FIRMA;
+
+            $descripcionDefecto = $firmaNueva
+                ? 'Habilitación de firma autorizada por Sistemas'
+                : 'Deshabilitación de firma autorizada por Sistemas';
 
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: $tipoMovimiento,
@@ -437,9 +744,7 @@ class SocioService
                 usuarioNombre: $actor,
                 datosAnteriores: ['firma' => $firmaAnterior ? 1 : 0],
                 datosNuevos: ['firma' => $firmaNueva ? 1 : 0],
-                descripcion: $firmaNueva
-                    ? 'Habilitación de firma autorizada por Sistemas'
-                    : 'Deshabilitación de firma autorizada por Sistemas'
+                descripcion: $this->resolverMotivo($motivo, $descripcionDefecto)
             );
 
             return (bool) $socioModel->firma;
@@ -460,12 +765,6 @@ class SocioService
     /**
      * Sincroniza el estado multi-membresía de un socio utilizando un modelo híbrido
      * de FSM en 2 niveles (Macro-Estado del Socio + Micro-Transiciones por Membresía).
-     *
-     * @param int|Socio $socio Instancia o ID del socio.
-     * @param array<string, string|null> $membresiasDeseadas Mapa clave_membresia => estado (MEN, INA, ANU, CAN).
-     * @param string|null $actor Nombre del usuario o proceso que realiza el cambio.
-     * @param string|null $motivo Motivo opcional para auditoría de bajas.
-     * @return array Resumen de acciones ejecutadas.
      */
     public function sincronizarMembresias(
         int|Socio $socio,
@@ -479,20 +778,29 @@ class SocioService
         return DB::transaction(function () use ($socioModel, $membresiasDeseadas, $nombreActor, $motivo) {
             $idSocio = $socioModel->id;
 
-            // 1. Filtrar membresías deseadas válidas (ignorar valores nulos o vacíos)
+            // 1. Filtrar membresías deseadas válidas
             $deseadas = collect($membresiasDeseadas)
+                ->map(fn($estado) => is_array($estado) ? ($estado['estado'] ?? null) : $estado)
                 ->filter(fn($estado, $clave) => !empty($clave) && !empty($estado))
-                ->map(fn($estado) => strtoupper(trim($estado)));
+                ->map(fn($estado) => strtoupper(trim((string) $estado)));
 
             if ($deseadas->isEmpty()) {
-                throw new \InvalidArgumentException("El socio debe tener al menos una membresía especificada.");
+                throw new InvalidArgumentException("El socio debe tener al menos una membresía especificada.");
             }
 
             // 2. Estado actual en base de datos
             $membresiasBd = SocioMembresia::where('id_socio', $idSocio)->get();
             $mapaActual = $membresiasBd->pluck('estado', 'clave_membresia')->toArray();
 
-            // Macro-Estado: ¿Estaba en baja temporal? (todas en CAN)
+            // Proteger membresías en estado ANU contra modificación/cancelación/remoción desde esta FSM
+            foreach ($mapaActual as $claveAnu => $estadoBd) {
+                if ($estadoBd === 'ANU' && (!$deseadas->has($claveAnu) || $deseadas->get($claveAnu) !== 'ANU')) {
+                    throw new LogicException(
+                        "La membresía '{$claveAnu}' se encuentra en estado 'ANU' (Anualidad vigente) y no puede modificarse ni cancelarse desde la edición de socio."
+                    );
+                }
+            }
+
             $estabaEnBajaTemporal = $membresiasBd->isNotEmpty()
                 && $membresiasBd->every(fn($m) => $m->estado === 'CAN');
 
@@ -513,54 +821,71 @@ class SocioService
 
             // Transición B: BAJA_TEMPORAL -> ACTIVO (Reactivación del socio)
             if ($estabaEnBajaTemporal && !$seraBajaTemporal) {
-                $this->reactivar($socioModel, $activasDeseadas->keys()->toArray(), $nombreActor);
-                // Recargar mapa tras reactivación
+                $this->reactivar($socioModel, $activasDeseadas->toArray(), $nombreActor, $motivo);
                 $membresiasBd = SocioMembresia::where('id_socio', $idSocio)->get();
                 $mapaActual = $membresiasBd->pluck('estado', 'clave_membresia')->toArray();
             }
 
             // =====================================================================
-            // NIVEL 2: MICRO-TRANSICIONES POR MEMBRESÍA (Deltas y Cuota Inmediata)
+            // NIVEL 2: MICRO-TRANSICIONES POR MEMBRESÍA (Deltas, Reemplazos y Cuotas)
             // =====================================================================
+            $activasActuales = array_keys(array_filter($mapaActual, fn($e) => $e !== 'CAN'));
+            $clavesCanceladasORemovidas = array_values(array_filter(
+                $activasActuales,
+                fn($c) => !$deseadas->has($c) || $deseadas->get($c) === 'CAN'
+            ));
+            $clavesAgregadasActivas = array_values(array_filter(
+                $activasDeseadas->keys()->toArray(),
+                fn($c) => !in_array($c, $activasActuales, true)
+            ));
+
+            // Detección de reemplazo 1-a-1 (1 activa cancelada/removida + 1 nueva activa MEN/INA)
+            if (count($clavesCanceladasORemovidas) === 1 && count($clavesAgregadasActivas) === 1) {
+                $claveOrigen = $clavesCanceladasORemovidas[0];
+                $claveDestino = $clavesAgregadasActivas[0];
+                $estadoDestino = $deseadas->get($claveDestino);
+
+                if (
+                    in_array($estadoDestino, ['MEN', 'INA'], true)
+                    && !isset($mapaActual[$claveDestino])
+                    && in_array($mapaActual[$claveOrigen] ?? null, ['MEN', 'INA'], true)
+                ) {
+                    $this->cambiarMembresia($socioModel, $claveOrigen, $claveDestino, $nombreActor, $motivo, $estadoDestino);
+                    $membresiasBd = SocioMembresia::where('id_socio', $idSocio)->get();
+                    $mapaActual = $membresiasBd->pluck('estado', 'clave_membresia')->toArray();
+                    $clavesCanceladasORemovidas = [];
+                    $clavesAgregadasActivas = [];
+                }
+            }
+
             $clavesActuales = array_keys($mapaActual);
             $clavesDeseadas = $deseadas->keys()->toArray();
 
-            // 2.1 Membresías deseadas: Altas nuevas, Bajas individuales y Cambios de estado
+            // 2.1 Membresías activas deseadas: altas nuevas y cambios de estado activos primero
             foreach ($deseadas as $clave => $estadoDeseado) {
+                if ($estadoDeseado === 'CAN') {
+                    continue;
+                }
+
                 if (!in_array($clave, $clavesActuales, true)) {
-                    // Membresía extra nueva (solo si es activa)
-                    if ($estadoDeseado !== 'CAN') {
-                        $this->asignarMembresia($socioModel, $clave, $estadoDeseado, $nombreActor);
-                    }
+                    $this->asignarMembresia($socioModel, $clave, $estadoDeseado, $nombreActor, $motivo);
                 } else {
-                    // Membresía existente:
-                    if ($estadoDeseado === 'CAN') {
-                        // Cancelación individual: cuando el socio continúa activo con otra membresía,
-                        // se elimina de socios_membresias y se borra su cuota vía bajaMembresia()
-                        $this->bajaMembresia($socioModel, $clave, $motivo ?? 'Cancelación de membresía individual', $nombreActor);
-                    } else {
-                        $estadoPrevio = $mapaActual[$clave] ?? null;
-                        if ($estadoPrevio !== $estadoDeseado) {
+                    $estadoPrevio = $mapaActual[$clave] ?? null;
+                    if ($estadoPrevio !== $estadoDeseado) {
+                        if (in_array($estadoPrevio, ['MEN', 'INA'], true) && in_array($estadoDeseado, ['MEN', 'INA'], true)) {
+                            $this->cambiarEstadoMembresia($socioModel, $clave, $estadoDeseado, $nombreActor, $motivo);
+                        } else {
                             SocioMembresia::where('id_socio', $idSocio)
                                 ->where('clave_membresia', $clave)
                                 ->update(['estado' => $estadoDeseado]);
 
-                            // Ajuste directo de cuota para esta membresía modificada
-                            $cuotasMembresia = Cuota::where('clave_membresia', $clave)->pluck('id');
                             if ($estadoDeseado === 'ANU') {
-                                // En ANU no lleva cargo fijo mensual recurrente
+                                $cuotasMembresia = Cuota::where('clave_membresia', $clave)->pluck('id');
                                 SocioCuota::where('id_socio', $idSocio)->whereIn('id_cuota', $cuotasMembresia)->delete();
                             } else {
-                                // En MEN o INA: asegurar la cuota del nuevo estado
-                                $cuotaDeseada = Cuota::where('clave_membresia', $clave)->where('tipo', $estadoDeseado)->first()
-                                    ?? Cuota::where('clave_membresia', $clave)->where('tipo', 'MEN')->first();
+                                $cuotaDeseada = $this->resolverCuotaRecurrenteParaMembresia($clave, $estadoDeseado);
                                 if ($cuotaDeseada) {
-                                    $sc = SocioCuota::where('id_socio', $idSocio)->whereIn('id_cuota', $cuotasMembresia)->first();
-                                    if ($sc) {
-                                        $sc->update(['id_cuota' => $cuotaDeseada->id, 'auto_delete' => true]);
-                                    } else {
-                                        $this->crearCuotaMembresia($idSocio, $cuotaDeseada->id);
-                                    }
+                                    $this->crearCuotaMembresia($idSocio, $cuotaDeseada->id);
                                 }
                             }
                         }
@@ -568,16 +893,30 @@ class SocioService
                 }
             }
 
-            // 2.2 Membresías removidas (existían en BD pero ya no están en las deseadas)
+            // Sincronizar preventivamente anualidades vigentes si hubo reemplazo o cancelación + alta
+            if (!empty($clavesCanceladasORemovidas) && !empty($clavesAgregadasActivas)) {
+                foreach ($clavesCanceladasORemovidas as $idx => $claveRemovida) {
+                    $claveReemplazo = $clavesAgregadasActivas[$idx] ?? ($clavesAgregadasActivas[0] ?? null);
+                    if ($claveReemplazo) {
+                        $this->sincronizarAnualidadesVigentesPorCambioMembresia($socioModel->id, $claveRemovida, $claveReemplazo);
+                    }
+                }
+            }
+
+            // 2.2 Cancelaciones individuales y membresías removidas
+            foreach ($deseadas as $clave => $estadoDeseado) {
+                if ($estadoDeseado === 'CAN' && in_array($clave, $clavesActuales, true)) {
+                    $this->bajaMembresia($socioModel, $clave, $motivo ?? 'Cancelación de membresía individual', $nombreActor);
+                }
+            }
+
             foreach ($clavesActuales as $claveActual) {
                 if (!in_array($claveActual, $clavesDeseadas, true)) {
-                    // bajaMembresia ya elimina la membresía, borra su cuota y registra auditoría
                     $this->bajaMembresia($socioModel, $claveActual, $motivo ?? 'Membresía removida de la cuenta', $nombreActor);
                 }
             }
 
             // 2.3 Garantía de Idempotencia de Cuotas para Membresías Activas (MEN, INA)
-            // Asegura que toda membresía activa tenga una cuota mensual creada en socios_cuotas a partir del catálogo
             foreach ($activasDeseadas as $clave => $estadoDeseado) {
                 if ($estadoDeseado === 'ANU') {
                     continue;
@@ -588,17 +927,15 @@ class SocioService
                     ->exists();
 
                 if (!$cuotaActivaExiste) {
-                    $cuotaRecuperada = Cuota::where('clave_membresia', $clave)->where('tipo', $estadoDeseado)->first()
-                        ?? Cuota::where('clave_membresia', $clave)->where('tipo', 'MEN')->first()
-                        ?? Cuota::where('clave_membresia', $clave)->where('tipo', 'FIJA')->first()
-                        ?? Cuota::where('clave_membresia', $clave)->first()
-                        ?? Cuota::whereRaw('TRIM(clave_membresia) = ?', [trim($clave)])->first();
-
+                    $cuotaRecuperada = $this->resolverCuotaRecurrenteParaMembresia($clave, $estadoDeseado);
                     if ($cuotaRecuperada) {
                         $this->crearCuotaMembresia($idSocio, $cuotaRecuperada->id);
                     }
                 }
             }
+
+            // Ajustar integrantes activos conforme al estado final de membresías del socio
+            $this->sincronizarIntegrantesSegunMembresiasActivas($socioModel, $nombreActor, $motivo);
 
             return [
                 'macro_transicion'   => $estabaEnBajaTemporal && !$seraBajaTemporal ? 'REACTIVACION' : 'ACTIVO',
@@ -610,6 +947,173 @@ class SocioService
     // =========================================================================
     // Métodos Auxiliares
     // =========================================================================
+
+    /**
+     * Resuelve de manera segura la cuota recurrente (MEN / INA / FIJA) asociada a una membresía.
+     * Excluye explícitamente cualquier cuota anual ('%ANU%') para prevenir cargos indebidos.
+     */
+    public function resolverCuotaRecurrenteParaMembresia(string $claveMembresia, string $estado = 'MEN'): ?Cuota
+    {
+        $estadoNorm = strtoupper(trim($estado));
+        $claveLimpia = trim($claveMembresia);
+
+        if ($claveLimpia === '' || in_array($estadoNorm, ['ANU', 'CAN'], true)) {
+            return null;
+        }
+
+        $excluirAnuales = fn($q) => $q->whereRaw("UPPER(COALESCE(tipo, '')) NOT LIKE '%ANU%'");
+
+        $cuota = Cuota::where('clave_membresia', $claveMembresia)
+            ->where('tipo', $estadoNorm)
+            ->tap($excluirAnuales)
+            ->first();
+
+        if (!$cuota && $estadoNorm !== 'MEN') {
+            $cuota = Cuota::where('clave_membresia', $claveMembresia)
+                ->where('tipo', 'MEN')
+                ->tap($excluirAnuales)
+                ->first();
+        }
+
+        if (!$cuota) {
+            $cuota = Cuota::where('clave_membresia', $claveMembresia)
+                ->where('tipo', 'FIJA')
+                ->tap($excluirAnuales)
+                ->first();
+        }
+
+        if (!$cuota) {
+            $tiposPermitidos = array_values(array_unique([$estadoNorm, 'MEN', 'FIJA']));
+            $cuota = Cuota::whereRaw('TRIM(clave_membresia) = ?', [$claveLimpia])
+                ->whereIn('tipo', $tiposPermitidos)
+                ->tap($excluirAnuales)
+                ->first();
+        }
+
+        if (!$cuota) {
+            Log::channel('sistemas')->info(
+                "SocioService: No existe cuota recurrente (MEN/INA/FIJA) para la membresía '{$claveMembresia}' en estado '{$estadoNorm}'.",
+                [
+                    'clave_membresia' => $claveMembresia,
+                    'estado'          => $estadoNorm,
+                ]
+            );
+        }
+
+        return $cuota;
+    }
+
+    /**
+     * Evalúa si el socio tiene cupo disponible para registrar o reactivar integrantes
+     * según sus membresías activas actuales.
+     *
+     * @return array{permitido: bool, limite: ?int, actuales: int, motivo: ?string}
+     */
+    public function evaluarCapacidadIntegrantes(int|Socio $socio): array
+    {
+        $socioModel = $this->resolverSocio($socio, allowTrashed: true);
+        $actuales = IntegrantesSocio::where('id_socio', $socioModel->id)->count();
+
+        if ($socioModel->trashed()) {
+            return [
+                'permitido' => false,
+                'limite'    => 0,
+                'actuales'  => $actuales,
+                'motivo'    => "El socio #{$socioModel->id} se encuentra dado de baja definitiva.",
+            ];
+        }
+
+        $clavesActivas = SocioMembresia::where('id_socio', $socioModel->id)
+            ->where('estado', '!=', 'CAN')
+            ->pluck('clave_membresia')
+            ->values()
+            ->toArray();
+
+        if (empty($clavesActivas)) {
+            return [
+                'permitido' => false,
+                'limite'    => 0,
+                'actuales'  => $actuales,
+                'motivo'    => "El socio #{$socioModel->id} no cuenta con membresías activas (baja temporal o sin membresía); no se permite registrar ni reactivar integrantes.",
+            ];
+        }
+
+        $individualesCount = 0;
+        foreach ($clavesActivas as $clave) {
+            if (!$this->esMembresiaIndividual((string) $clave)) {
+                return [
+                    'permitido' => true,
+                    'limite'    => null,
+                    'actuales'  => $actuales,
+                    'motivo'    => null,
+                ];
+            }
+            $individualesCount++;
+        }
+
+        if ($individualesCount < 2) {
+            $clavesStr = implode(', ', $clavesActivas);
+            return [
+                'permitido' => false,
+                'limite'    => 0,
+                'actuales'  => $actuales,
+                'motivo'    => "El socio #{$socioModel->id} tiene únicamente membresía INDIVIDUAL ({$clavesStr}), por lo que no se permiten integrantes.",
+            ];
+        }
+
+        if ($actuales >= 1) {
+            return [
+                'permitido' => false,
+                'limite'    => 1,
+                'actuales'  => $actuales,
+                'motivo'    => "El socio #{$socioModel->id} cuenta con Doble Membresía Individual y ya alcanzó el límite máximo de 1 integrante activo.",
+            ];
+        }
+
+        return [
+            'permitido' => true,
+            'limite'    => 1,
+            'actuales'  => $actuales,
+            'motivo'    => null,
+        ];
+    }
+
+    /**
+     * Sincroniza preventivamente anualidades vigentes (fecha_fin >= hoy) cuando un socio
+     * cambia de membresía mientras tiene una anualidad activa o programada (Caso 5).
+     */
+    protected function sincronizarAnualidadesVigentesPorCambioMembresia(
+        int $idSocio,
+        string $claveAnterior,
+        string $claveNueva
+    ): void {
+        if ($claveAnterior === $claveNueva) {
+            return;
+        }
+
+        $hoy = now()->toDateString();
+
+        $anualidadesVigentes = Anualidad::where('id_socio', $idSocio)
+            ->where('clave_mem_f', $claveAnterior)
+            ->where('fecha_fin', '>=', $hoy)
+            ->get();
+
+        foreach ($anualidadesVigentes as $anualidad) {
+            $anualidad->clave_mem_f = $claveNueva;
+            $anualidad->save();
+
+            Log::channel('sistemas')->info(
+                'Sincronización preventiva de anualidad vigente tras cambio de membresía en SocioService.',
+                [
+                    'id_socio'       => $idSocio,
+                    'id_anualidad'   => $anualidad->id,
+                    'clave_anterior' => $claveAnterior,
+                    'clave_nueva'    => $claveNueva,
+                    'fecha_fin'      => $anualidad->fecha_fin,
+                ]
+            );
+        }
+    }
 
     /**
      * Obtiene la clave de membresía de mayor costo mensual del socio.
@@ -655,15 +1159,18 @@ class SocioService
         return trim("{$socio->nombre} {$socio->apellido_p} {$socio->apellido_m}");
     }
 
+    protected function resolverMotivo(?string $motivo, string $porDefecto): string
+    {
+        return ($motivo !== null && trim($motivo) !== '') ? trim($motivo) : $porDefecto;
+    }
+
     protected function liberarLockersDeSocio(int $idSocio, string $usuario, string $motivo): void
     {
-        // 1. Lockers en socios_cuotas con id_locker
         $lockersCuotas = SocioCuota::where('id_socio', $idSocio)
             ->whereNotNull('id_locker')
             ->pluck('id_locker')
             ->toArray();
 
-        // 2. Lockers ocupados en tabla locker por el socio
         $lockersOcupados = Locker::where('id_socio_actual', $idSocio)
             ->where('estado_actual', LockersConstants::ENUM_ESTADO_LOCKER[1])
             ->pluck('id_locker')
@@ -680,27 +1187,51 @@ class SocioService
     }
 
     /**
-     * Crea una nueva cuota activa para el socio a partir del catálogo de cuotas.
-     * Si ya existe un registro activo (no eliminado), asegura auto_delete y lo conserva para evitar duplicados.
-     * Si no existe activo, crea un nuevo registro sin restaurar cuotas pasadas eliminadas.
+     * Crea o actualiza una cuota activa para el socio garantizando unicidad por (id_socio, clave_membresia)
+     * cuando la cuota pertenece a una membresía. No utiliza ni modifica auto_delete.
      */
     public function crearCuotaMembresia(int $idSocio, int $idCuota): SocioCuota
     {
-        // 1. Si ya existe un registro activo (no eliminado), asegurar auto_delete y retornar
-        $activa = SocioCuota::where('id_socio', $idSocio)
-            ->where('id_cuota', $idCuota)
-            ->first();
+        $cuota = Cuota::find($idCuota);
 
-        if ($activa) {
-            $activa->update(['auto_delete' => true]);
-            return $activa;
+        if ($cuota && !empty($cuota->clave_membresia)) {
+            $existentesMismaMembresia = SocioCuota::where('id_socio', $idSocio)
+                ->whereHas('cuota', fn($q) => $q->where('clave_membresia', $cuota->clave_membresia))
+                ->orderBy('id')
+                ->get();
+
+            if ($existentesMismaMembresia->isNotEmpty()) {
+                $principal = $existentesMismaMembresia->firstWhere('id_cuota', $idCuota)
+                    ?? $existentesMismaMembresia->first();
+
+                if ((int) $principal->id_cuota !== (int) $idCuota) {
+                    $principal->update(['id_cuota' => $idCuota]);
+                }
+
+                $idsSobrantes = $existentesMismaMembresia
+                    ->where('id', '!=', $principal->id)
+                    ->pluck('id')
+                    ->all();
+
+                if (!empty($idsSobrantes)) {
+                    SocioCuota::whereIn('id', $idsSobrantes)->delete();
+                }
+
+                return $principal->fresh();
+            }
+        } else {
+            $activa = SocioCuota::where('id_socio', $idSocio)
+                ->where('id_cuota', $idCuota)
+                ->first();
+
+            if ($activa) {
+                return $activa;
+            }
         }
 
-        // 2. Si no existe cuota activa, crear un nuevo registro limpio
         return SocioCuota::create([
-            'id_socio'    => $idSocio,
-            'id_cuota'    => $idCuota,
-            'auto_delete' => true,
+            'id_socio' => $idSocio,
+            'id_cuota' => $idCuota,
         ]);
     }
 
@@ -710,5 +1241,82 @@ class SocioService
     public function restaurarOCrearSocioCuota(int $idSocio, int $idCuota): SocioCuota
     {
         return $this->crearCuotaMembresia($idSocio, $idCuota);
+    }
+
+    /**
+     * Determina si una clave de membresía corresponde a tipo INDIVIDUAL.
+     */
+    public function esMembresiaIndividual(string $clave): bool
+    {
+        $claveLimpia = strtoupper(trim($clave));
+        $membresia = Membresias::find($clave) ?? Membresias::find($claveLimpia);
+
+        if ($membresia) {
+            return stripos((string) $membresia->descripcion, 'INDIVIDUAL') !== false;
+        }
+
+        return $claveLimpia === 'IND'
+            || str_ends_with($claveLimpia, '-I')
+            || str_contains($claveLimpia, 'IND');
+    }
+
+    /**
+     * Evalúa las membresías activas (estado != 'CAN') del socio y ajusta sus integrantes activos:
+     * - Si tiene al menos 1 membresía activa NO individual: conserva todos los integrantes.
+     * - Si todas son INDIVIDUAL y tiene < 2 (1 sola Individual): da de baja todos los integrantes activos.
+     * - Si todas son INDIVIDUAL y tiene >= 2 (Doble Individual): conserva solo el 1° registrado (orderBy id) y da de baja el resto.
+     */
+    public function sincronizarIntegrantesSegunMembresiasActivas(
+        Socio $socioModel,
+        ?string $actor = null,
+        ?string $motivo = null,
+        bool $incluirCanceladas = false
+    ): void {
+        $integrantesActivos = IntegrantesSocio::where('id_socio', $socioModel->id)
+            ->orderBy('id')
+            ->get();
+
+        if ($integrantesActivos->isEmpty()) {
+            return;
+        }
+
+        $query = SocioMembresia::where('id_socio', $socioModel->id);
+        if (!$incluirCanceladas) {
+            $query->where('estado', '!=', 'CAN');
+        }
+        $clavesActivas = $query->pluck('clave_membresia')->toArray();
+
+        if (empty($clavesActivas)) {
+            return;
+        }
+
+        $individualesCount = 0;
+        foreach ($clavesActivas as $clave) {
+            if (!$this->esMembresiaIndividual((string) $clave)) {
+                return;
+            }
+            $individualesCount++;
+        }
+
+        $nombreActor = $actor ?? (auth()->check() ? auth()->user()->name : 'Sistema');
+        $motivoLimpio = ($motivo !== null && trim($motivo) !== '') ? trim($motivo) : null;
+
+        if ($individualesCount < 2) {
+            $motivoBaja = $motivoLimpio
+                ? "[Cascada automática - membresía individual única] Motivo origen: {$motivoLimpio}"
+                : '[Cascada automática - membresía individual única] Baja de integrante por configuración de membresías';
+
+            foreach ($integrantesActivos as $integrante) {
+                $this->integranteService->darDeBaja($integrante, $motivoBaja, $nombreActor);
+            }
+        } elseif ($integrantesActivos->count() > 1) {
+            $motivoReduccion = $motivoLimpio
+                ? "[Cascada automática - límite de doble membresía individual] Motivo origen: {$motivoLimpio}"
+                : '[Cascada automática - límite de doble membresía individual] Baja de integrante excedente';
+
+            foreach ($integrantesActivos->skip(1) as $integrante) {
+                $this->integranteService->darDeBaja($integrante, $motivoReduccion, $nombreActor);
+            }
+        }
     }
 }

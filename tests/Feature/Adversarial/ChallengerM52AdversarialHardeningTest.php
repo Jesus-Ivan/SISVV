@@ -261,13 +261,13 @@ class ChallengerM52AdversarialHardeningTest extends TestCase
         $this->assertCount(1, $cargosB);
         $this->assertEquals(750.0, (float)$cargosB->first()->cargo);
 
-        // 4. Auditoría de las tareas debe tener origen PROGRAMADO y depto SISTEMAS
+        // 4. Auditoría de las tareas debe tener origen PROGRAMADO y depto SIS
         $auditoriaA = MovimientoAuditoria::where('entidad_id', $socioA->id)
             ->where('tipo_movimiento', MovimientoAuditoria::TIPO_BAJA_TEMPORAL_MEMBRESIA)
             ->first();
         $this->assertNotNull($auditoriaA);
         $this->assertEquals('PROGRAMADO', $auditoriaA->origen);
-        $this->assertEquals('SISTEMAS', $auditoriaA->departamento);
+        $this->assertEquals(MovimientoAuditoria::DEPTO_SISTEMAS, $auditoriaA->departamento);
     }
 
     /**

@@ -86,7 +86,7 @@ class ChallengerM4EmpiricalStressTest extends TestCase
         $this->assertEquals(TareaProgramada::MOMENTO_PRE_FACTURACION, $tarea->momento_ejecucion);
         $this->assertEquals(TareaProgramada::ESTADO_PENDIENTE, $tarea->estado);
         $this->assertEquals($this->userSistemas->id, $tarea->id_usuario_creador);
-        $this->assertNull($tarea->fecha_programada);
+        $this->assertEquals(now()->startOfMonth()->toDateString(), $tarea->fecha_programada?->toDateString());
         $this->assertEquals($this->socio->id, $tarea->payload['id_socio']);
         $this->assertStringContainsString('Baja temporal', $tarea->payload['motivo']);
         $this->assertStringContainsString($this->userSistemas->name, $tarea->payload['actor']);

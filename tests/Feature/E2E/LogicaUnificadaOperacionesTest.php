@@ -697,8 +697,8 @@ class LogicaUnificadaOperacionesTest extends TestCase
         SocioMembresia::create(['id_socio' => $socio->id, 'clave_membresia' => 'IND', 'estado' => 'MEN']);
         SocioMembresia::create(['id_socio' => $socio->id, 'clave_membresia' => 'EVE', 'estado' => 'MEN']);
 
-        $cuotaInd = Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['monto' => 1500.00]);
-        $cuotaEve = Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['monto' => 800.00]);
+        $cuotaInd = Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['descripcion' => 'Cuota IND MEN', 'monto' => 1500.00]);
+        $cuotaEve = Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['descripcion' => 'Cuota EVE MEN', 'monto' => 800.00]);
 
         SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaInd->id, 'auto_delete' => true]);
         SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaEve->id, 'auto_delete' => true]);
@@ -713,6 +713,11 @@ class LogicaUnificadaOperacionesTest extends TestCase
         ]);
 
         $this->assertDatabaseMissing('socios_cuotas', [
+            'id_socio' => $socio->id,
+            'id_cuota' => $cuotaEve->id,
+            'deleted_at' => null,
+        ]);
+        $this->assertSoftDeleted('socios_cuotas', [
             'id_socio' => $socio->id,
             'id_cuota' => $cuotaEve->id,
         ]);
@@ -735,8 +740,8 @@ class LogicaUnificadaOperacionesTest extends TestCase
         SocioMembresia::create(['id_socio' => $socio->id, 'clave_membresia' => 'IND', 'estado' => 'MEN']);
         SocioMembresia::create(['id_socio' => $socio->id, 'clave_membresia' => 'EVE', 'estado' => 'MEN']);
 
-        Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['monto' => 1500.00]);
-        Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['monto' => 800.00]);
+        Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['descripcion' => 'Cuota IND MEN', 'monto' => 1500.00]);
+        Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['descripcion' => 'Cuota EVE MEN', 'monto' => 800.00]);
 
         $service = app(\App\Services\SocioService::class);
         $service->sincronizarMembresias($socio, ['IND' => 'CAN', 'EVE' => 'CAN'], 'Recepción');
@@ -769,8 +774,8 @@ class LogicaUnificadaOperacionesTest extends TestCase
         SocioMembresia::create(['id_socio' => $socio->id, 'clave_membresia' => 'IND', 'estado' => 'MEN']);
         SocioMembresia::create(['id_socio' => $socio->id, 'clave_membresia' => 'EVE', 'estado' => 'MEN']);
 
-        $cuotaInd = Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['monto' => 1500.00]);
-        $cuotaEve = Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['monto' => 800.00]);
+        $cuotaInd = Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['descripcion' => 'Cuota IND MEN', 'monto' => 1500.00]);
+        $cuotaEve = Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['descripcion' => 'Cuota EVE MEN', 'monto' => 800.00]);
 
         SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaInd->id, 'auto_delete' => true]);
         SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaEve->id, 'auto_delete' => true]);

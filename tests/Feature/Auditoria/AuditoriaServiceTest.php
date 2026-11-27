@@ -466,10 +466,12 @@ class AuditoriaServiceTest extends TestCase
     public function test_modelo_constantes_y_relaciones(): void
     {
         $constantesEsperadas = [
+            'TIPO_ALTA_SOCIO',
             'TIPO_BAJA_TEMPORAL_MEMBRESIA',
             'TIPO_BAJA_DEFINITIVA_SOCIO',
             'TIPO_REACTIVACION_SOCIO',
             'TIPO_CAMBIO_TIPO_MEMBRESIA',
+            'TIPO_CAMBIO_ESTADO_MEMBRESIA',
             'TIPO_ADQUISICION_MEMBRESIA_EXTRA',
             'TIPO_BAJA_MEMBRESIA',
             'TIPO_REGISTRO_INTEGRANTE',
@@ -483,6 +485,12 @@ class AuditoriaServiceTest extends TestCase
             'TIPO_DESACTIVACION_FIRMA',
             'TIPO_CANCELACION_RECIBO',
             'TIPO_ELIMINACION_CARGO_ESTADO_CUENTA',
+            'TIPO_ACTIVACION_ANUALIDAD',
+            'TIPO_DESACTIVACION_ANUALIDAD',
+            'TIPO_ASIGNACION_LOCKER',
+            'TIPO_BAJA_LOCKER',
+            'TIPO_TRANSFERENCIA_LOCKER',
+            'TIPO_MANTENIMIENTO_LOCKER',
         ];
 
         foreach ($constantesEsperadas as $constante) {
@@ -492,7 +500,7 @@ class AuditoriaServiceTest extends TestCase
             );
         }
 
-        $this->assertCount(18, MovimientoAuditoria::TIPOS_VALIDOS);
+        $this->assertCount(26, MovimientoAuditoria::TIPOS_VALIDOS);
     }
 
     public function test_resolver_departamento_actual_por_ruta_http(): void

@@ -111,9 +111,13 @@ class IntegranteService
             ];
 
             // 1. Liberar casilleros asignados a este integrante
+            $descripcionMotivo = ($motivo !== null && trim($motivo) !== '')
+                ? trim($motivo)
+                : "Baja de integrante: {$nombreCompleto}";
+
             $lockers = Locker::where('id_integrante_actual', $integranteModel->id)->get();
             foreach ($lockers as $locker) {
-                $this->lockerService->removerIntegrante($locker->id_locker, $nombreActor);
+                $this->lockerService->removerIntegrante($locker->id_locker, $nombreActor, $descripcionMotivo);
             }
 
             // 2. Soft delete del integrante
@@ -129,7 +133,7 @@ class IntegranteService
                 usuarioNombre: $actor,
                 datosAnteriores: $datosAnteriores,
                 datosNuevos: ['deleted_at' => now()->toDateTimeString()],
-                descripcion: $motivo ?? "Baja de integrante: {$nombreCompleto}"
+                descripcion: $descripcionMotivo
             );
         });
     }
@@ -141,13 +145,14 @@ class IntegranteService
      */
     public function reactivar(
         int|IntegrantesSocio $integrante,
-        ?string $actor = null
+        ?string $actor = null,
+        ?string $motivo = null
     ): IntegrantesSocio {
         $integranteModel = $integrante instanceof IntegrantesSocio
             ? $integrante
             : IntegrantesSocio::withTrashed()->findOrFail($integrante);
 
-        return DB::transaction(function () use ($integranteModel, $actor) {
+        return DB::transaction(function () use ($integranteModel, $actor, $motivo) {
             $deletedAtPrevio = $integranteModel->deleted_at?->toDateTimeString();
 
             if ($integranteModel->trashed()) {
@@ -155,6 +160,9 @@ class IntegranteService
             }
 
             $nombreCompleto = trim("{$integranteModel->nombre_integrante} {$integranteModel->apellido_p_integrante} {$integranteModel->apellido_m_integrante}");
+            $descripcionMotivo = ($motivo !== null && trim($motivo) !== '')
+                ? trim($motivo)
+                : "Reactivación de integrante: {$nombreCompleto}";
 
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_REACTIVACION_INTEGRANTE,
@@ -165,7 +173,7 @@ class IntegranteService
                 usuarioNombre: $actor,
                 datosAnteriores: ['deleted_at' => $deletedAtPrevio],
                 datosNuevos: ['deleted_at' => null],
-                descripcion: "Reactivación de integrante: {$nombreCompleto}"
+                descripcion: $descripcionMotivo
             );
 
             return $integranteModel->fresh();

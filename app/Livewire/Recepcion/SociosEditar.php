@@ -43,6 +43,9 @@ class SociosEditar extends Component
     //Inicializar el componente con los valores, obtenidos desde el controlador
     public function mount($socio, $permisos)
     {
+        if (!isset($this->form)) {
+            $this->form = new SocioForm($this, 'form');
+        }
         $this->form->setSocio($socio);
         $this->form->setIntegrantes($socio);
         //Obtenemos los permisos opcionales
@@ -177,17 +180,25 @@ class SociosEditar extends Component
             return false;
         }
 
+        $socioService = app(\App\Services\SocioService::class);
         $individualesCount = 0;
+        $hayActivas = false;
         foreach ($this->form->claves_membresia as $clave) {
             $estado = $this->form->estados_membresia[$clave] ?? 'MEN';
             if ($estado === 'CAN') {
                 continue;
             }
-            $membresia = Membresias::find($clave);
-            if ($membresia && strpos($membresia->descripcion, 'INDIVIDUAL') === false) {
+            $hayActivas = true;
+            if (!$socioService->esMembresiaIndividual((string) $clave)) {
                 return false; // tiene al menos una no-individual → no se pierden integrantes
             }
             $individualesCount++;
+        }
+
+        if (!$hayActivas) {
+            // Todas en CAN (baja temporal): evaluar únicamente la membresía de mayor costo remanente
+            $claveMayorCosto = $socioService->obtenerMembresiaMayorCosto($this->form->socio->id);
+            return $claveMayorCosto ? $socioService->esMembresiaIndividual($claveMayorCosto) : false;
         }
 
         // Solo se perderían los integrantes si todas son individuales Y hay menos de 2

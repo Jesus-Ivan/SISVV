@@ -20,14 +20,16 @@ class AuditoriaService
     // =========================================================================
     protected static ?string $contextoOrigen = null;
     protected static ?string $contextoDepartamento = null;
+    protected static ?int $contextoUsuarioId = null;
 
     /**
      * Establece el contexto de auditoría forzado (para colas y scheduler).
      */
-    public static function setContexto(?string $origen, ?string $departamento = null): void
+    public static function setContexto(?string $origen, ?string $departamento = null, ?int $usuarioId = null): void
     {
         self::$contextoOrigen = $origen;
         self::$contextoDepartamento = $departamento;
+        self::$contextoUsuarioId = $usuarioId;
     }
 
     /**
@@ -37,18 +39,24 @@ class AuditoriaService
     {
         self::$contextoOrigen = null;
         self::$contextoDepartamento = null;
+        self::$contextoUsuarioId = null;
     }
 
     /**
      * Ejecuta un callback asegurando que todos los registros de auditoría
-     * generados durante su ejecución tengan origen = 'PROGRAMADO' y departamento = 'SISTEMAS'.
+     * generados durante su ejecución tengan origen = 'PROGRAMADO' y departamento = 'SIS'.
      *
      * @param callable $callback
+     * @param int|null $idUsuarioCreador Usuario creador/ejecutor a propagar si no hay sesión activa
      * @return mixed
      */
-    public static function ejecutarComoProgramado(callable $callback): mixed
+    public static function ejecutarComoProgramado(callable $callback, ?int $idUsuarioCreador = null): mixed
     {
-        self::setContexto(MovimientoAuditoria::ORIGEN_PROGRAMADO, 'SISTEMAS');
+        self::setContexto(
+            MovimientoAuditoria::ORIGEN_PROGRAMADO,
+            MovimientoAuditoria::DEPTO_SISTEMAS,
+            $idUsuarioCreador
+        );
         try {
             return $callback();
         } finally {
@@ -103,13 +111,17 @@ class AuditoriaService
         }
 
         // 3. Resolver Usuario (id_usuario, usuario_nombre)
+        if ($idUsuario === null && self::$contextoUsuarioId !== null) {
+            $idUsuario = self::$contextoUsuarioId;
+        }
+
         if ($usuarioNombre === null) {
             if (auth()->check()) {
                 $user = auth()->user();
                 $idUsuario = $idUsuario ?? $user->id;
                 $usuarioNombre = $user->name ?? 'Usuario Sistema';
             } else {
-                $idUsuario = null;
+                $idUsuario = $idUsuario ?? self::$contextoUsuarioId;
                 $usuarioNombre = 'Sistema / Queue Job';
             }
         }
@@ -164,23 +176,33 @@ class AuditoriaService
      */
     protected function resolverDepartamentoActual(?int $idUsuario): string
     {
+        $mapaSegmentos = [
+            'sistemas'       => MovimientoAuditoria::DEPTO_SISTEMAS,
+            'recepcion'      => MovimientoAuditoria::DEPTO_RECEPCION,
+            'administracion' => MovimientoAuditoria::DEPTO_ADMINISTRACION,
+            'almacen'        => MovimientoAuditoria::DEPTO_ALMACEN,
+            'lockers'        => MovimientoAuditoria::DEPTO_LOCKERS,
+            'pv'             => MovimientoAuditoria::DEPTO_PUNTOS_VENTA,
+            'cocina'         => MovimientoAuditoria::DEPTO_COCINA,
+            'acceso'         => MovimientoAuditoria::DEPTO_ACCESO,
+            'portico'        => MovimientoAuditoria::DEPTO_PORTICO,
+        ];
+
         if (request()) {
             $firstSegment = strtolower((string) request()->segment(1));
 
-            $mapaSegmentos = [
-                'sistemas'       => MovimientoAuditoria::DEPTO_SISTEMAS,
-                'recepcion'      => MovimientoAuditoria::DEPTO_RECEPCION,
-                'administracion' => MovimientoAuditoria::DEPTO_ADMINISTRACION,
-                'almacen'        => MovimientoAuditoria::DEPTO_ALMACEN,
-                'lockers'        => MovimientoAuditoria::DEPTO_LOCKERS,
-                'pv'             => MovimientoAuditoria::DEPTO_PUNTOS_VENTA,
-                'cocina'         => MovimientoAuditoria::DEPTO_COCINA,
-                'acceso'         => MovimientoAuditoria::DEPTO_ACCESO,
-                'portico'        => MovimientoAuditoria::DEPTO_PORTICO,
-            ];
-
             if ($firstSegment && isset($mapaSegmentos[$firstSegment])) {
                 return $mapaSegmentos[$firstSegment];
+            }
+
+            // En Livewire 3 las acciones llegan vía POST /livewire/update; inferir módulo desde Referer
+            $referer = request()->headers->get('referer');
+            if (is_string($referer) && trim($referer) !== '') {
+                $refererPath = (string) parse_url($referer, PHP_URL_PATH);
+                $refererSegment = strtolower(explode('/', trim($refererPath, '/'))[0] ?? '');
+                if ($refererSegment !== '' && isset($mapaSegmentos[$refererSegment])) {
+                    return $mapaSegmentos[$refererSegment];
+                }
             }
         }
 

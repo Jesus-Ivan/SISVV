@@ -2,12 +2,14 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\ProcesarFacturacionMensualJob;
 use App\Models\Anualidad;
 use App\Models\Cuota;
 use App\Models\DetalleAnualidad;
 use App\Models\EstadoCuenta;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
+use App\Services\FacturacionService;
 use App\Services\TareaProgramadaService;
 use Carbon\Carbon;
 use Exception;
@@ -18,115 +20,43 @@ use Illuminate\Support\Facades\Log;
 class CargosController extends Controller
 {
     public function __construct(
-        protected ?TareaProgramadaService $tareaProgramadaService = null
+        protected ?TareaProgramadaService $tareaProgramadaService = null,
+        protected ?FacturacionService $facturacionService = null
     ) {
         $this->tareaProgramadaService = $tareaProgramadaService ?? (class_exists(TareaProgramadaService::class) ? app(TareaProgramadaService::class) : null);
+        $this->facturacionService = $facturacionService ?? (class_exists(FacturacionService::class) ? app(FacturacionService::class) : null);
     }
 
     public function cargarMensualidades(Request $request, ?TareaProgramadaService $tareaProgramadaService = null)
     {
-        // Parseamos la fecha a una instancia de carbon
+        // Parseamos la fecha a una instancia de Carbon
         $fechaRaw = $request->input('fecha');
         $fecha = $fechaRaw ? Carbon::parse($fechaRaw) : now();
-        $periodo = $fecha->format('Y-m');
 
-        // 1. Hook sincrónico pre-facturación: ejecutar tareas programadas de ciclo
-        // antes de obtener la lista de socios activos y generar cargos en estado_cuenta.
-        $tareaService = $tareaProgramadaService ?? $this->tareaProgramadaService;
-        if (!$tareaService && class_exists(TareaProgramadaService::class)) {
-            $tareaService = app(TareaProgramadaService::class);
+        // Si la petición solicita ejecución asíncrona (ej. AJAX o API)
+        if ($request->wantsJson() || $request->boolean('async')) {
+            ProcesarFacturacionMensualJob::dispatch($fecha->toDateString(), auth()->id());
+            return response()->json([
+                'status' => 'queued',
+                'queue' => 'sistemas',
+                'message' => 'Proceso de facturación mensual encolado exitosamente en la cola sistemas.',
+                'fecha' => $fecha->toDateString(),
+            ]);
         }
 
-        if ($tareaService) {
-            try {
-                Log::info("cargarMensualidades: Ejecutando hook pre-facturación para periodo {$periodo} (Fecha: {$fecha->toDateString()}).");
-                $tareasEjecutadas = $tareaService->ejecutarTareasPreFacturacion($periodo, $fecha->copy()->endOfDay());
-                Log::info("cargarMensualidades: Hook pre-facturación completado exitosamente. Tareas ejecutadas: {$tareasEjecutadas}.");
-            } catch (\Throwable $e) {
-                Log::error("cargarMensualidades: Error crítico al ejecutar tareas pre-facturación para periodo {$periodo}: " . $e->getMessage(), [
-                    'exception' => $e,
-                ]);
-                return "Error crítico al ejecutar tareas pre-facturación: " . $e->getMessage() . ". El proceso de facturación mensual no se ejecutó para evitar cobros inconsistentes.";
-            }
+        // Ejecución sincrónica directa (CLI, tests unitarios, o llamadas tradicionales)
+        $facturacion = $this->facturacionService ?? app(FacturacionService::class);
+        if ($tareaProgramadaService) {
+            $facturacion = new FacturacionService($tareaProgramadaService);
         }
 
-        // Creamos fecha del mes inmediato anterior (usado para desactivar anualidades)
-        $fecha_previa = Carbon::parse($fecha->toDateString())->subMonth();
-        // IDs únicos de socios activos (DISTINCT evita procesar el mismo socio N veces con múltiples membresías)
-        $socios_ids = SocioMembresia::whereNot('estado', 'CAN')
-            ->whereNotIn('clave_membresia', ['EVE', 'INT'])
-            ->whereHas('socio')
-            ->distinct()
-            ->pluck('id_socio');
-
-        //Procesamos cada socio en su propia transaccion, para que un error en uno
-        //no revierta el cobro ya aplicado a los demas socios
-        $errores = [];
-        foreach ($socios_ids as $id_socio) {
-            try {
-                DB::transaction(function () use ($fecha, $fecha_previa, $id_socio) {
-                    //Desactivamos anualidad si tenia una activa previamente
-                    $anualidad_fin = $this->desactivarAnualidad($fecha_previa, $id_socio);
-                    //Activamos anualidad si esta disponible
-                    $anualidad_inicio = $this->activarAnualidad($fecha, $id_socio);
-                    //Verificar cargos fijos
-                    $this->verificarCargosFijos($id_socio, $anualidad_inicio, $anualidad_fin);
-
-                    //Registros ya cobrados este mes para este socio
-                    $estado_cuenta = EstadoCuenta::where('id_socio', $id_socio)
-                        ->whereYear('fecha', $fecha->year)
-                        ->whereMonth('fecha', $fecha->month)
-                        ->whereNotNull('id_cuota')
-                        ->get()
-                        ->toArray();
-
-                    //Todas las cuotas fijas del socio, agrupadas por id_cuota para detectar multiples. Y agrupada por monto_personalizado.
-                    //Esto crea un array: [ 'id_cuota' => ['monto_personalizado' => [...] ... ] ]
-                    $socio_cuotas = SocioCuota::with('cuota')
-                        ->where('id_socio', $id_socio)
-                        ->get()
-                        ->groupBy(['id_cuota', 'monto_personalizado']);
-
-                    //Agrupar los cargos del estado de cuenta por id_cuota y cargo.
-                    $estadoGrouped = collect($estado_cuenta)->groupBy(['id_cuota', 'cargo']);
-
-                    foreach ($socio_cuotas as $idCuota => $cuotas) {
-                        //Obtener de los cargos en el estado de cuenta, la sub-colleccion agrupada por id_cuota
-                        $enEstadoAux = $estadoGrouped->get($idCuota, collect());
-
-                        foreach ($cuotas as $monto_personalizado => $rows) {
-                            //Obtener de la colleccion agrupada por id_cuota, la sub-colleccion agrupada por cargo. Que coincida con el monto personalizado. o el default
-                            $enEstado = $enEstadoAux->get($monto_personalizado ?: $rows[0]->cuota->monto, collect())
-                                ->count();
-
-                            // Saltar las primeras $enEstado filas (ya cobradas) e iterar las restantes
-                            // Cada fila usa su propio monto_a_cobrar para respetar monto_personalizado distinto
-                            foreach ($rows->values()->slice($enEstado) as $sc) {
-                                //Descripción base + texto personalizado (si la cuota lo tiene), igual que la carga manual
-                                $descripcionBase = $sc->cuota->descripcion . ' ' . $this->getMes($fecha->month) . '-' . $fecha->year;
-                                EstadoCuenta::create([
-                                    'id_cuota' => $sc->id_cuota,
-                                    'id_socio'  => $id_socio,
-                                    'concepto'  => $sc->aplicarTextoConcepto($descripcionBase),
-                                    'fecha'     => $fecha->toDateString(),
-                                    'cargo'     => $sc->monto_a_cobrar,
-                                    'abono'     => 0,
-                                    'saldo'     => $sc->monto_a_cobrar,
-                                ]);
-                            }
-                        }
-                    }
-                }, 2);
-            } catch (\Throwable $e) {
-                Log::error("cargarMensualidades: error procesando socio {$id_socio}: " . $e->getMessage());
-                $errores[] = "Socio {$id_socio}: " . $e->getMessage();
-            }
+        try {
+            $resultado = $facturacion->facturar($fecha, chunkSize: 50, chunkPauseMicroseconds: 0);
+            return $facturacion->formatearRespuestaLegacy($resultado);
+        } catch (\Throwable $e) {
+            Log::channel('sistemas')->error("cargarMensualidades: " . $e->getMessage(), ['exception' => $e]);
+            return $e->getMessage();
         }
-
-        if (!empty($errores)) {
-            return "Proceso completado con " . count($errores) . " error(es), revisar storage/logs:\n" . implode("\n", $errores);
-        }
-        return  'todo bien, vuelve atras ;D';
     }
 
     public function calcularRecargos(Request $request)

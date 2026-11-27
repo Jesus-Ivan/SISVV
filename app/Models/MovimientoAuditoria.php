@@ -20,12 +20,24 @@ class MovimientoAuditoria extends Model
     // Constantes: Tipos de Movimiento (R1, R2, R3)
     // =========================================================================
     // Socios y Membresías
+    public const TIPO_ALTA_SOCIO              = 'ALTA_SOCIO';
     public const TIPO_BAJA_TEMPORAL_MEMBRESIA     = 'BAJA_TEMPORAL_MEMBRESIA';
     public const TIPO_BAJA_DEFINITIVA_SOCIO       = 'BAJA_DEFINITIVA_SOCIO';
     public const TIPO_REACTIVACION_SOCIO          = 'REACTIVACION_SOCIO';
     public const TIPO_CAMBIO_TIPO_MEMBRESIA       = 'CAMBIO_TIPO_MEMBRESIA';
+    public const TIPO_CAMBIO_ESTADO_MEMBRESIA     = 'CAMBIO_ESTADO_MEMBRESIA';
     public const TIPO_ADQUISICION_MEMBRESIA_EXTRA = 'ADQUISICION_MEMBRESIA_EXTRA';
     public const TIPO_BAJA_MEMBRESIA              = 'BAJA_MEMBRESIA';
+
+    // Anualidades
+    public const TIPO_ACTIVACION_ANUALIDAD        = 'ACTIVACION_ANUALIDAD';
+    public const TIPO_DESACTIVACION_ANUALIDAD     = 'DESACTIVACION_ANUALIDAD';
+
+    // Lockers
+    public const TIPO_ASIGNACION_LOCKER           = 'ASIGNACION_LOCKER';
+    public const TIPO_BAJA_LOCKER                 = 'BAJA_LOCKER';
+    public const TIPO_TRANSFERENCIA_LOCKER        = 'TRANSFERENCIA_LOCKER';
+    public const TIPO_MANTENIMIENTO_LOCKER        = 'MANTENIMIENTO_LOCKER';
 
     // Integrantes
     public const TIPO_REGISTRO_INTEGRANTE         = 'REGISTRO_INTEGRANTE';
@@ -71,10 +83,12 @@ class MovimientoAuditoria extends Model
     // Listas de Constantes Válidas
     // =========================================================================
     public const TIPOS_VALIDOS = [
+        self::TIPO_ALTA_SOCIO,
         self::TIPO_BAJA_TEMPORAL_MEMBRESIA,
         self::TIPO_BAJA_DEFINITIVA_SOCIO,
         self::TIPO_REACTIVACION_SOCIO,
         self::TIPO_CAMBIO_TIPO_MEMBRESIA,
+        self::TIPO_CAMBIO_ESTADO_MEMBRESIA,
         self::TIPO_ADQUISICION_MEMBRESIA_EXTRA,
         self::TIPO_BAJA_MEMBRESIA,
         self::TIPO_REGISTRO_INTEGRANTE,
@@ -89,6 +103,12 @@ class MovimientoAuditoria extends Model
         self::TIPO_DESACTIVACION_FIRMA,
         self::TIPO_CANCELACION_RECIBO,
         self::TIPO_ELIMINACION_CARGO_ESTADO_CUENTA,
+        self::TIPO_ACTIVACION_ANUALIDAD,
+        self::TIPO_DESACTIVACION_ANUALIDAD,
+        self::TIPO_ASIGNACION_LOCKER,
+        self::TIPO_BAJA_LOCKER,
+        self::TIPO_TRANSFERENCIA_LOCKER,
+        self::TIPO_MANTENIMIENTO_LOCKER,
     ];
 
     public const ORIGENES_VALIDOS = [

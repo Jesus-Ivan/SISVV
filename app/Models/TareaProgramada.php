@@ -44,9 +44,10 @@ class TareaProgramada extends Model
     public const TIPO_REACTIVACION_INTEGRANTE = 'REACTIVACION_INTEGRANTE';
 
     // Pre-Facturación: Membresías de Socio
-    public const TIPO_BAJA_MEMBRESIA       = 'BAJA_MEMBRESIA';
-    public const TIPO_ASIGNACION_MEMBRESIA = 'ASIGNACION_MEMBRESIA';
-    public const TIPO_CAMBIO_MEMBRESIA     = 'CAMBIO_MEMBRESIA';
+    public const TIPO_BAJA_MEMBRESIA          = 'BAJA_MEMBRESIA';
+    public const TIPO_ASIGNACION_MEMBRESIA    = 'ASIGNACION_MEMBRESIA';
+    public const TIPO_CAMBIO_MEMBRESIA        = 'CAMBIO_MEMBRESIA';
+    public const TIPO_CAMBIO_ESTADO_MEMBRESIA = 'CAMBIO_ESTADO_MEMBRESIA';
 
     // Pre-Facturación: Cuotas fijas (Lockers, etc.)
     public const TIPO_BAJA_CUOTA_FIJA       = 'BAJA_CUOTA_FIJA';
@@ -83,6 +84,7 @@ class TareaProgramada extends Model
         self::TIPO_BAJA_MEMBRESIA,
         self::TIPO_ASIGNACION_MEMBRESIA,
         self::TIPO_CAMBIO_MEMBRESIA,
+        self::TIPO_CAMBIO_ESTADO_MEMBRESIA,
         self::TIPO_BAJA_CUOTA_FIJA,
         self::TIPO_ASIGNACION_CUOTA_FIJA,
         self::TIPO_ACTUALIZAR_CUOTA,

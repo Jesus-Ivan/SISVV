@@ -2,11 +2,13 @@
 
 namespace App\Services;
 
+use App\Constants\LockersConstants;
 use App\Models\Cuota;
 use App\Models\IntegrantesSocio;
-use App\Models\MovimientoAuditoria;
+use App\Models\Locker;
 use App\Models\Socio;
 use App\Models\SocioCuota;
+use App\Models\SocioMembresia;
 use App\Models\TareaProgramada;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -18,6 +20,11 @@ use Throwable;
 
 class TareaProgramadaService
 {
+    /**
+     * Errores acumulados en la ejecución más reciente de ejecutarTareasPreFacturacion().
+     */
+    protected array $ultimosErroresPreFacturacion = [];
+
     public function __construct(
         protected ?SocioService $socioService = null,
         protected ?IntegranteService $integranteService = null,
@@ -31,12 +38,16 @@ class TareaProgramadaService
     }
 
     /**
+     * Retorna los errores capturados durante la última corrida de ejecutarTareasPreFacturacion()
+     * para su propagación hacia FacturacionService / CargarMensualidades.
+     */
+    public function obtenerUltimosErroresPreFacturacion(): array
+    {
+        return $this->ultimosErroresPreFacturacion;
+    }
+
+    /**
      * Agenda una nueva tarea en la tabla tareas_programadas.
-     *
-     * @param array $datos Atributos: tipo_tarea, momento_ejecucion, fecha_programada, payload
-     * @param int|null $idUsuario ID del usuario que programa la tarea (null para usuario actual)
-     * @return TareaProgramada
-     * @throws InvalidArgumentException
      */
     public function programarTarea(array $datos, ?int $idUsuario = null): TareaProgramada
     {
@@ -48,7 +59,6 @@ class TareaProgramadaService
         $payload = $datos['payload'] ?? [];
         $idUsuarioCreador = $idUsuario ?? (auth()->check() ? auth()->id() : null);
 
-        // Si es fuera de ciclo y no se indicó fecha_programada, programar inmediatamente
         if ($momento === TareaProgramada::MOMENTO_FUERA_CICLO && $fechaProgramada === null) {
             $fechaProgramada = now();
         }
@@ -67,11 +77,7 @@ class TareaProgramadaService
 
     /**
      * Ejecuta sincrónicamente una tarea programada garantizando idempotencia,
-     * captura de errores, estado de ciclo de vida y auditoría con origen PROGRAMADO.
-     *
-     * @param int|TareaProgramada $tarea
-     * @return void
-     * @throws Throwable
+     * captura de errores, estado de ciclo de vida y auditoría con origen PROGRAMADO / SIS.
      */
     public function ejecutarTarea(int|TareaProgramada $tarea): void
     {
@@ -79,22 +85,18 @@ class TareaProgramadaService
             ? $tarea
             : TareaProgramada::findOrFail($tarea);
 
-        // Recargar desde base de datos para validar estado concurrente
         $tareaModel->refresh();
 
-        // 1. Guard de Idempotencia: Si ya fue ejecutada, no re-ejecutar
         if ($tareaModel->esEjecutada()) {
-            Log::info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} ya se encuentra EJECUTADA. Operación idempotente.");
+            Log::channel('sistemas')->info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} ya se encuentra EJECUTADA. Operación idempotente.");
             return;
         }
 
-        // Si la tarea fue cancelada, ignorar
         if ($tareaModel->esCancelada()) {
-            Log::info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} se encuentra CANCELADA. Omitiendo.");
+            Log::channel('sistemas')->info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} se encuentra CANCELADA. Omitiendo.");
             return;
         }
 
-        // 2. Transición atómica CAS (Compare-And-Swap): PENDIENTE -> EN_PROCESO
         $affected = DB::table('tareas_programadas')
             ->where('id', $tareaModel->id)
             ->where('estado', TareaProgramada::ESTADO_PENDIENTE)
@@ -105,47 +107,43 @@ class TareaProgramadaService
             ]);
 
         if ($affected === 0) {
-            Log::info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} ya no está PENDIENTE o se encuentra en proceso. Omitiendo ejecución concurrente.");
+            Log::channel('sistemas')->info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} ya no está PENDIENTE o se encuentra en proceso. Omitiendo ejecución concurrente.");
             return;
         }
 
         $tareaModel->refresh();
 
         try {
-            // 3. Ejecutar bajo el contexto de auditoría PROGRAMADO / SISTEMAS
-            AuditoriaService::ejecutarComoProgramado(function () use ($tareaModel) {
-                $this->despacharAccionDominio($tareaModel);
-            });
+            AuditoriaService::ejecutarComoProgramado(
+                function () use ($tareaModel) {
+                    $this->despacharAccionDominio($tareaModel);
+                },
+                $tareaModel->id_usuario_creador
+            );
 
-            // 4. Marcar exitosa
             $tareaModel->marcarEjecutada([
-                'mensaje'        => "Tarea {$tareaModel->tipo_tarea} ejecutada exitosamente.",
-                'finalizado_en'  => now()->toIso8601String(),
+                'mensaje'       => "Tarea {$tareaModel->tipo_tarea} ejecutada exitosamente.",
+                'finalizado_en' => now()->toIso8601String(),
             ]);
 
-            Log::info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} ({$tareaModel->tipo_tarea}) ejecutada correctamente.");
+            Log::channel('sistemas')->info("TareaProgramadaService::ejecutarTarea: Tarea #{$tareaModel->id} ({$tareaModel->tipo_tarea}) ejecutada correctamente.");
         } catch (Throwable $e) {
-            // 5. Registrar fallo en la tarea sin romper el flujo del llamador
             $tareaModel->marcarFallida($e, [
                 'tipo_tarea' => $tareaModel->tipo_tarea,
                 'payload'    => $tareaModel->payload,
             ]);
 
-            Log::error("TareaProgramadaService::ejecutarTarea: Falló tarea #{$tareaModel->id} ({$tareaModel->tipo_tarea}): {$e->getMessage()}", [
-                'tarea_id'   => $tareaModel->id,
-                'exception'  => $e,
+            Log::channel('sistemas')->error("TareaProgramadaService::ejecutarTarea: Falló tarea #{$tareaModel->id} ({$tareaModel->tipo_tarea}): {$e->getMessage()}", [
+                'tarea_id'  => $tareaModel->id,
+                'exception' => $e,
             ]);
 
-            // Relanzar para que tests unitarios o Jobs puedan reaccionar
             throw $e;
         }
     }
 
     /**
      * Procesa todas las tareas pendientes fuera de ciclo cuya fecha_programada <= now().
-     * Utilizado por el comando Artisan 'tareas:procesar' y el Scheduler de Kernel.php.
-     *
-     * @return int Cantidad de tareas ejecutadas exitosamente
      */
     public function procesarTareasPendientesFueraDeCiclo(): int
     {
@@ -157,8 +155,7 @@ class TareaProgramadaService
                 $this->ejecutarTarea($tarea);
                 $ejecutadas++;
             } catch (Throwable $e) {
-                // Aislamiento de fallos: una tarea fallida no interrumpe el procesamiento del lote
-                Log::warning("TareaProgramadaService::procesarTareasPendientesFueraDeCiclo: Tarea #{$tarea->id} falló durante procesamiento fuera de ciclo: {$e->getMessage()}");
+                Log::channel('sistemas')->warning("TareaProgramadaService::procesarTareasPendientesFueraDeCiclo: Tarea #{$tarea->id} falló durante procesamiento fuera de ciclo: {$e->getMessage()}");
             }
         }
 
@@ -167,14 +164,13 @@ class TareaProgramadaService
 
     /**
      * Hook de ejecución sincrónica pre-facturación.
-     * Se invoca en CargosController::cargarMensualidades ANTES de leer socios activos.
-     *
-     * @param string|null $periodo Período en formato 'YYYY-MM'
-     * @param Carbon|null $fechaFacturacion Fecha del corte de facturación
-     * @return int Cantidad de tareas pre-facturación procesadas exitosamente
+     * Se invoca en FacturacionService antes de leer socios activos y recopila incidencias
+     * para mostrarlas en la pantalla de Facturación Mensual.
      */
     public function ejecutarTareasPreFacturacion(?string $periodo = null, ?Carbon $fechaFacturacion = null): int
     {
+        $this->ultimosErroresPreFacturacion = [];
+
         $limite = $periodo
             ? Carbon::parse($periodo . '-01')->endOfMonth()
             : ($fechaFacturacion ? $fechaFacturacion->copy()->endOfMonth() : now()->endOfMonth());
@@ -187,8 +183,8 @@ class TareaProgramadaService
                 $this->ejecutarTarea($tarea);
                 $ejecutadas++;
             } catch (Throwable $e) {
-                // Registrar error sin detener el hook para los socios restantes
-                Log::error("TareaProgramadaService::ejecutarTareasPreFacturacion: Error en tarea pre-facturación #{$tarea->id}: {$e->getMessage()}");
+                Log::channel('sistemas')->error("TareaProgramadaService::ejecutarTareasPreFacturacion: Error en tarea pre-facturación #{$tarea->id}: {$e->getMessage()}");
+                $this->ultimosErroresPreFacturacion[] = "Tarea pre-facturación #{$tarea->id} ({$tarea->tipo_tarea}): {$e->getMessage()}";
             }
         }
 
@@ -197,11 +193,6 @@ class TareaProgramadaService
 
     /**
      * Cancela una tarea programada pendiente.
-     *
-     * @param int|TareaProgramada $tarea
-     * @param string|null $motivo
-     * @return void
-     * @throws LogicException
      */
     public function cancelarTarea(int|TareaProgramada $tarea, ?string $motivo = null): void
     {
@@ -228,13 +219,6 @@ class TareaProgramadaService
     // Despachador de Dominio
     // =========================================================================
 
-    /**
-     * Enruta la tarea a su método de servicio de dominio correspondiente.
-     *
-     * @param TareaProgramada $tarea
-     * @return void
-     * @throws InvalidArgumentException|ModelNotFoundException|Throwable
-     */
     protected function despacharAccionDominio(TareaProgramada $tarea): void
     {
         $payload = $tarea->payload ?? [];
@@ -243,35 +227,27 @@ class TareaProgramadaService
         }
 
         $actor = $payload['actor'] ?? 'Sistema / Tarea Programada #' . $tarea->id;
+        $motivo = (isset($payload['motivo']) && is_string($payload['motivo']) && trim($payload['motivo']) !== '')
+            ? trim($payload['motivo'])
+            : null;
 
         switch ($tarea->tipo_tarea) {
-            // -----------------------------------------------------------------
-            // 1. Baja Temporal de Socio
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_BAJA_TEMPORAL_SOCIO:
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
                 if (!$idSocio) {
                     throw new InvalidArgumentException("Falta 'id_socio' en el payload para BAJA_TEMPORAL_SOCIO.");
                 }
-                $motivo = $payload['motivo'] ?? 'Baja temporal agendada pre-facturación';
-                $this->socioService->bajaTemporal((int) $idSocio, $motivo, $actor);
+                $this->socioService->bajaTemporal((int) $idSocio, $motivo ?? 'Baja temporal agendada pre-facturación', $actor);
                 break;
 
-            // -----------------------------------------------------------------
-            // 2. Baja Definitiva de Socio
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_BAJA_DEFINITIVA_SOCIO:
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
                 if (!$idSocio) {
                     throw new InvalidArgumentException("Falta 'id_socio' en el payload para BAJA_DEFINITIVA_SOCIO.");
                 }
-                $motivo = $payload['motivo'] ?? 'Baja definitiva agendada pre-facturación';
-                $this->socioService->bajaDefinitiva((int) $idSocio, $motivo, $actor);
+                $this->socioService->bajaDefinitiva((int) $idSocio, $motivo ?? 'Baja definitiva agendada pre-facturación', $actor);
                 break;
 
-            // -----------------------------------------------------------------
-            // 3. Reactivación de Socio
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_REACTIVACION_SOCIO:
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
                 if (!$idSocio) {
@@ -284,35 +260,52 @@ class TareaProgramadaService
                 if (!empty($payload['clave_membresia'])) {
                     $claves[] = $payload['clave_membresia'];
                 }
-                $this->socioService->reactivar((int) $idSocio, array_values(array_unique($claves)), $actor);
+                $this->socioService->reactivar((int) $idSocio, array_values(array_unique($claves)), $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 4. Baja de Integrante
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_BAJA_INTEGRANTE:
                 $idIntegrante = $payload['id_integrante'] ?? $payload['integrante_id'] ?? null;
                 if (!$idIntegrante) {
                     throw new InvalidArgumentException("Falta 'id_integrante' en el payload para BAJA_INTEGRANTE.");
                 }
-                $motivo = $payload['motivo'] ?? 'Baja de integrante agendada';
-                $this->integranteService->darDeBaja((int) $idIntegrante, $motivo, $actor);
+                $this->integranteService->darDeBaja((int) $idIntegrante, $motivo ?? 'Baja de integrante agendada', $actor);
                 break;
 
-            // -----------------------------------------------------------------
-            // 5. Reactivación de Integrante
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_REACTIVACION_INTEGRANTE:
                 $idIntegrante = $payload['id_integrante'] ?? $payload['integrante_id'] ?? null;
                 if (!$idIntegrante) {
                     throw new InvalidArgumentException("Falta 'id_integrante' en el payload para REACTIVACION_INTEGRANTE.");
                 }
-                $this->integranteService->reactivar((int) $idIntegrante, $actor);
+
+                $integrante = IntegrantesSocio::withTrashed()->find((int) $idIntegrante);
+                if (!$integrante) {
+                    throw (new ModelNotFoundException())->setModel(IntegrantesSocio::class, [(int) $idIntegrante]);
+                }
+
+                if (!$integrante->trashed()) {
+                    throw new LogicException("El integrante #{$integrante->id} ya se encuentra activo.");
+                }
+
+                $capacidad = $this->socioService->evaluarCapacidadIntegrantes($integrante->id_socio);
+                if (!$capacidad['permitido']) {
+                    Log::channel('sistemas')->warning(
+                        'TareaProgramadaService: Reactivación de integrante rechazada por configuración de membresías.',
+                        [
+                            'tarea_id'      => $tarea->id,
+                            'id_socio'      => $integrante->id_socio,
+                            'id_integrante' => $integrante->id,
+                            'motivo'        => $capacidad['motivo'],
+                        ]
+                    );
+
+                    throw new LogicException(
+                        "Tarea #{$tarea->id} (REACTIVACION_INTEGRANTE) - Socio #{$integrante->id_socio} / Integrante #{$integrante->id}: {$capacidad['motivo']}"
+                    );
+                }
+
+                $this->integranteService->reactivar($integrante, $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 6. Cambio de Tipo de Membresía
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_CAMBIO_MEMBRESIA:
             case 'CAMBIO_TIPO_MEMBRESIA':
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
@@ -322,12 +315,20 @@ class TareaProgramadaService
                 if (!$idSocio || !$claveActual || !$claveNueva) {
                     throw new InvalidArgumentException("Faltan parámetros requeridos ('id_socio', 'clave_actual', 'clave_nueva') para CAMBIO_TIPO_MEMBRESIA.");
                 }
-                $this->socioService->cambiarMembresia((int) $idSocio, (string) $claveActual, (string) $claveNueva, $actor);
+                $this->socioService->cambiarMembresia((int) $idSocio, (string) $claveActual, (string) $claveNueva, $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 7. Asignar Membresía Adicional
-            // -----------------------------------------------------------------
+            case TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA:
+                $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+                $claveMembresia = $payload['clave_membresia'] ?? $payload['clave'] ?? null;
+                $nuevoEstado = $payload['nuevo_estado'] ?? $payload['estado'] ?? null;
+
+                if (!$idSocio || !$claveMembresia || !$nuevoEstado) {
+                    throw new InvalidArgumentException("Faltan parámetros requeridos ('id_socio', 'clave_membresia', 'nuevo_estado') para CAMBIO_ESTADO_MEMBRESIA.");
+                }
+                $this->socioService->cambiarEstadoMembresia((int) $idSocio, (string) $claveMembresia, (string) $nuevoEstado, $actor, $motivo);
+                break;
+
             case TareaProgramada::TIPO_ASIGNACION_MEMBRESIA:
             case 'ASIGNAR_MEMBRESIA':
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
@@ -337,38 +338,46 @@ class TareaProgramadaService
                 if (!$idSocio || !$claveMembresia) {
                     throw new InvalidArgumentException("Faltan parámetros requeridos ('id_socio', 'clave_membresia') para ASIGNAR_MEMBRESIA.");
                 }
-                $this->socioService->asignarMembresia((int) $idSocio, (string) $claveMembresia, (string) $estado, $actor);
+                $this->socioService->asignarMembresia((int) $idSocio, (string) $claveMembresia, (string) $estado, $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 8. Baja de Membresía Específica
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_BAJA_MEMBRESIA:
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
                 $claveMembresia = $payload['clave_membresia'] ?? $payload['clave'] ?? null;
-                $motivo = $payload['motivo'] ?? 'Baja de membresía agendada';
 
                 if (!$idSocio || !$claveMembresia) {
                     throw new InvalidArgumentException("Faltan parámetros requeridos ('id_socio', 'clave_membresia') para BAJA_MEMBRESIA.");
                 }
-                $this->socioService->bajaMembresia((int) $idSocio, (string) $claveMembresia, $motivo, $actor);
+                $this->socioService->bajaMembresia((int) $idSocio, (string) $claveMembresia, $motivo ?? 'Baja de membresía agendada', $actor);
                 break;
 
-            // -----------------------------------------------------------------
-            // 9. Baja de Cuota Fija (Lockers, etc.)
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_BAJA_CUOTA_FIJA:
-                $idSocioCuota = $payload['id_socio_cuota'] ?? $payload['socio_cuota_id'] ?? $payload['id'] ?? null;
-                if (!$idSocioCuota) {
-                    throw new InvalidArgumentException("Falta 'id_socio_cuota' en el payload para BAJA_CUOTA_FIJA.");
+                $idsSocioCuota = $this->resolverIdsSocioCuota($payload);
+                if (empty($idsSocioCuota)) {
+                    throw new InvalidArgumentException("Falta 'id_socio_cuotas' o 'id_socio_cuota' en el payload para BAJA_CUOTA_FIJA.");
                 }
-                $motivo = $payload['motivo'] ?? 'Baja de cuota fija agendada';
-                $this->cuotaService->darDeBajaCuotaFija((int) $idSocioCuota, $motivo, $actor);
+                $motivoBaja = $motivo ?? 'Baja de cuota fija agendada';
+                $procesados = [];
+                DB::transaction(function () use ($idsSocioCuota, $motivoBaja, $actor, &$procesados) {
+                    foreach ($idsSocioCuota as $idSc) {
+                        $sc = SocioCuota::with(['cuota', 'locker'])->withTrashed()->find((int) $idSc);
+                        if (!$sc) {
+                            throw (new ModelNotFoundException())->setModel(SocioCuota::class, [(int) $idSc]);
+                        }
+                        if ($sc->trashed()) {
+                            continue;
+                        }
+                        $this->cuotaService->darDeBajaCuotaFija($sc, $motivoBaja, $actor);
+                        $procesados[] = (int) $idSc;
+                    }
+                });
+                Log::channel('sistemas')->info("TareaProgramadaService: BAJA_CUOTA_FIJA #{$tarea->id} procesó cuotas fijas.", [
+                    'tarea_id'        => $tarea->id,
+                    'ids_solicitados' => $idsSocioCuota,
+                    'ids_procesados'  => $procesados,
+                ]);
                 break;
 
-            // -----------------------------------------------------------------
-            // 10. Asignación de Cuota Fija
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_ASIGNACION_CUOTA_FIJA:
             case 'ASIGNAR_CUOTA_FIJA':
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
@@ -379,12 +388,9 @@ class TareaProgramadaService
                 if (!$idSocio || !$idCuota) {
                     throw new InvalidArgumentException("Faltan parámetros requeridos ('id_socio', 'id_cuota') para ASIGNACION_CUOTA_FIJA.");
                 }
-                $this->cuotaService->asignarCuotaFija((int) $idSocio, (int) $idCuota, $montoPersonalizado, $idLocker, $actor);
+                $this->cuotaService->asignarCuotaFija((int) $idSocio, (int) $idCuota, $montoPersonalizado, $idLocker, $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 11. Actualizar Monto de Cuota en Catálogo General
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_ACTUALIZACION_MONTO_CUOTA:
             case TareaProgramada::TIPO_ACTUALIZAR_CUOTA:
             case 'ACTUALIZAR_MONTO_CUOTA':
@@ -394,12 +400,9 @@ class TareaProgramadaService
                 if (!$idCuota || $nuevoMonto === null) {
                     throw new InvalidArgumentException("Faltan parámetros requeridos ('id_cuota', 'nuevo_monto') para ACTUALIZAR_MONTO_CUOTA.");
                 }
-                $this->cuotaService->actualizarMontoCuota((int) $idCuota, (float) $nuevoMonto, $actor);
+                $this->cuotaService->actualizarMontoCuota((int) $idCuota, (float) $nuevoMonto, $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 12. Actualizar Monto Personalizado de Cuota Fija de Socio
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_ACTUALIZACION_CUOTA_PERSONALIZADA:
             case 'ACTUALIZAR_MONTO_PERSONALIZADO':
                 $idSocioCuota = $payload['id_socio_cuota'] ?? $payload['socio_cuota_id'] ?? $payload['id'] ?? null;
@@ -412,12 +415,9 @@ class TareaProgramadaService
                 if (!$idSocioCuota) {
                     throw new InvalidArgumentException("Falta 'id_socio_cuota' en el payload para ACTUALIZAR_MONTO_PERSONALIZADO.");
                 }
-                $this->cuotaService->actualizarMontoPersonalizado((int) $idSocioCuota, $nuevoMonto, $textoConcepto, $posicionTexto, $actor);
+                $this->cuotaService->actualizarMontoPersonalizado((int) $idSocioCuota, $nuevoMonto, $textoConcepto, $posicionTexto, $actor, $motivo);
                 break;
 
-            // -----------------------------------------------------------------
-            // 13. Cambio de Estado de Firma (Habilitar / Deshabilitar)
-            // -----------------------------------------------------------------
             case TareaProgramada::TIPO_CAMBIO_ESTADO_FIRMA:
                 $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
                 if (!$idSocio) {
@@ -427,7 +427,7 @@ class TareaProgramadaService
                     $payload['habilitar'] ?? $payload['estado_firma'] ?? $payload['firma'] ?? false,
                     FILTER_VALIDATE_BOOLEAN
                 );
-                $this->socioService->cambiarEstadoFirma((int) $idSocio, $habilitar, $actor);
+                $this->socioService->cambiarEstadoFirma((int) $idSocio, $habilitar, $actor, $motivo);
                 break;
 
             default:
@@ -452,6 +452,219 @@ class TareaProgramadaService
         if (isset($datos['momento_ejecucion']) && !in_array($datos['momento_ejecucion'], TareaProgramada::MOMENTOS_VALIDOS, true)) {
             throw new InvalidArgumentException("El momento_ejecucion '{$datos['momento_ejecucion']}' no es válido.");
         }
+
+        $payload = $datos['payload'] ?? [];
+        $tipo = $datos['tipo_tarea'];
+
+        if (in_array($tipo, [TareaProgramada::TIPO_CAMBIO_MEMBRESIA, 'CAMBIO_TIPO_MEMBRESIA'], true)) {
+            $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+            $claveActual = $payload['clave_anterior'] ?? $payload['clave_actual'] ?? $payload['clave_origen'] ?? null;
+            $claveNueva = $payload['nueva_clave'] ?? $payload['clave_nueva'] ?? $payload['clave_destino'] ?? null;
+
+            if ($claveActual && $claveNueva && $claveActual === $claveNueva) {
+                throw new InvalidArgumentException("La membresía actual y la nueva no pueden ser idénticas ('{$claveActual}').");
+            }
+
+            if ($idSocio && $claveActual && $claveNueva) {
+                $socio = Socio::find((int) $idSocio);
+                if ($socio) {
+                    $membresiasSocio = SocioMembresia::where('id_socio', $socio->id)->get();
+                    if ($membresiasSocio->isNotEmpty()) {
+                        $origen = $membresiasSocio->firstWhere('clave_membresia', (string) $claveActual);
+                        if (!$origen) {
+                            throw new LogicException("El socio #{$socio->id} no cuenta con la membresía '{$claveActual}'.");
+                        }
+                        if ($origen->estado === 'ANU') {
+                            throw new LogicException("No se puede programar el cambio de la membresía '{$claveActual}' porque está en estado 'ANU' (Anualidad vigente).");
+                        }
+                        if ($origen->estado === 'CAN') {
+                            throw new LogicException("No se puede cambiar la membresía '{$claveActual}' porque está cancelada ('CAN').");
+                        }
+                        if ($membresiasSocio->contains('clave_membresia', (string) $claveNueva)) {
+                            throw new LogicException("El socio #{$socio->id} ya cuenta con la membresía '{$claveNueva}'.");
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($tipo === TareaProgramada::TIPO_BAJA_MEMBRESIA) {
+            $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+            $claveMembresia = $payload['clave_membresia'] ?? $payload['clave'] ?? null;
+
+            if ($idSocio && $claveMembresia) {
+                $membresiaObjetivo = SocioMembresia::where('id_socio', (int) $idSocio)
+                    ->where('clave_membresia', (string) $claveMembresia)
+                    ->first();
+
+                if ($membresiaObjetivo && $membresiaObjetivo->estado === 'ANU') {
+                    throw new LogicException(
+                        "No se puede programar la baja de la membresía '{$claveMembresia}' porque se encuentra en estado 'ANU' (Anualidad vigente)."
+                    );
+                }
+
+                $membresiasActivasRestantes = SocioMembresia::where('id_socio', (int) $idSocio)
+                    ->where('estado', '!=', 'CAN')
+                    ->where('clave_membresia', '!=', (string) $claveMembresia)
+                    ->count();
+
+                if ($membresiasActivasRestantes < 1) {
+                    throw new LogicException(
+                        "No se puede programar la baja de la membresía '{$claveMembresia}' porque el socio #{$idSocio} solo cuenta con una membresía activa disponible. Esta tarea solo aplica para socios con más de 1 membresía."
+                    );
+                }
+            }
+        }
+
+        if (in_array($tipo, [TareaProgramada::TIPO_ASIGNACION_MEMBRESIA, 'ASIGNAR_MEMBRESIA'], true)) {
+            $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+            $claveMembresia = $payload['clave_membresia'] ?? $payload['clave'] ?? null;
+
+            if ($idSocio && $claveMembresia) {
+                $yaActiva = SocioMembresia::where('id_socio', (int) $idSocio)
+                    ->where('clave_membresia', (string) $claveMembresia)
+                    ->where('estado', '!=', 'CAN')
+                    ->exists();
+
+                if ($yaActiva) {
+                    throw new LogicException(
+                        "El socio #{$idSocio} ya cuenta con la membresía activa '{$claveMembresia}'."
+                    );
+                }
+            }
+        }
+
+        if ($tipo === TareaProgramada::TIPO_CAMBIO_ESTADO_MEMBRESIA) {
+            $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+            $claveMembresia = $payload['clave_membresia'] ?? $payload['clave'] ?? null;
+            $nuevoEstado = strtoupper(trim((string) ($payload['nuevo_estado'] ?? $payload['estado'] ?? '')));
+
+            if (!in_array($nuevoEstado, ['MEN', 'INA'], true)) {
+                throw new InvalidArgumentException("El nuevo estado de membresía debe ser 'MEN' o 'INA'.");
+            }
+
+            if ($idSocio && $claveMembresia) {
+                $mb = SocioMembresia::where('id_socio', (int) $idSocio)
+                    ->where('clave_membresia', (string) $claveMembresia)
+                    ->first();
+
+                if ($mb) {
+                    if ($mb->estado === 'ANU') {
+                        throw new LogicException("La membresía '{$claveMembresia}' está en estado 'ANU' (Anualidad vigente) y no puede cambiarse a '{$nuevoEstado}'.");
+                    }
+                    if ($mb->estado === 'CAN') {
+                        throw new LogicException("La membresía '{$claveMembresia}' está en estado 'CAN' (Cancelada). Use Reactivación de Socio.");
+                    }
+                    if ($mb->estado === $nuevoEstado) {
+                        throw new LogicException("La membresía '{$claveMembresia}' del socio #{$idSocio} ya se encuentra en estado '{$nuevoEstado}'.");
+                    }
+                }
+            }
+        }
+
+        if ($tipo === TareaProgramada::TIPO_REACTIVACION_SOCIO) {
+            $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+            $claves = $payload['claves_membresias'] ?? $payload['membresias'] ?? [];
+
+            if ($idSocio && empty($claves) && empty($payload['clave_membresia'])) {
+                $socio = Socio::withTrashed()->find((int) $idSocio);
+                if ($socio && !$socio->trashed()) {
+                    $tieneCan = SocioMembresia::where('id_socio', $socio->id)
+                        ->where('estado', 'CAN')
+                        ->exists();
+                    $tieneMembresias = SocioMembresia::where('id_socio', $socio->id)->exists();
+
+                    if ($tieneMembresias && !$tieneCan) {
+                        throw new LogicException(
+                            "El socio #{$socio->id} ya se encuentra activo y no tiene membresías en estado 'CAN' para reactivar."
+                        );
+                    }
+                }
+            }
+        }
+
+        if ($tipo === TareaProgramada::TIPO_REACTIVACION_INTEGRANTE) {
+            $idIntegrante = $payload['id_integrante'] ?? $payload['integrante_id'] ?? null;
+            if ($idIntegrante) {
+                $integrante = IntegrantesSocio::withTrashed()->find((int) $idIntegrante);
+                if ($integrante) {
+                    if (!$integrante->trashed()) {
+                        throw new LogicException("El integrante #{$integrante->id} ya se encuentra activo.");
+                    }
+
+                    $capacidad = $this->socioService->evaluarCapacidadIntegrantes($integrante->id_socio);
+                    if (!$capacidad['permitido']) {
+                        throw new LogicException($capacidad['motivo'] ?? 'No está permitido reactivar integrantes para este socio.');
+                    }
+                }
+            }
+        }
+
+        if ($tipo === TareaProgramada::TIPO_BAJA_CUOTA_FIJA && !empty($payload)) {
+            $idsSocioCuota = $this->resolverIdsSocioCuota($payload);
+            $idSocio = $payload['id_socio'] ?? $payload['socio_id'] ?? null;
+
+            foreach ($idsSocioCuota as $idSc) {
+                $sc = SocioCuota::find($idSc);
+                if (!$sc) {
+                    continue;
+                }
+
+                if ($idSocio && (int) $sc->id_socio !== (int) $idSocio) {
+                    throw new InvalidArgumentException("La cuota fija #{$idSc} no pertenece al socio #{$idSocio}.");
+                }
+
+                $cuota = Cuota::find($sc->id_cuota);
+                if ($cuota && !empty($cuota->clave_membresia)) {
+                    throw new LogicException(
+                        "La cuota fija #{$idSc} está vinculada a la membresía '{$cuota->clave_membresia}' y no puede darse de baja como cuota adicional."
+                    );
+                }
+            }
+        }
+
+        if (in_array($tipo, [TareaProgramada::TIPO_ASIGNACION_CUOTA_FIJA, 'ASIGNAR_CUOTA_FIJA'], true)) {
+            $idLocker = $payload['id_locker'] ?? null;
+            if (!empty($idLocker)) {
+                $locker = Locker::find((int) $idLocker);
+                if ($locker && $locker->estado_actual !== LockersConstants::ENUM_ESTADO_LOCKER[0]) {
+                    throw new LogicException(
+                        "El locker #{$locker->numero} ({$locker->seccion}) no está disponible para asignación (estado actual: {$locker->estado_actual})."
+                    );
+                }
+            }
+        }
+    }
+
+    protected function resolverIdsSocioCuota(array $payload): array
+    {
+        $ids = [];
+
+        if (isset($payload['id_socio_cuotas'])) {
+            $rawCuotas = $payload['id_socio_cuotas'];
+            if (is_string($rawCuotas)) {
+                $decoded = json_decode($rawCuotas, true);
+                $rawCuotas = is_array($decoded) ? $decoded : explode(',', $rawCuotas);
+            }
+            if (is_array($rawCuotas)) {
+                foreach ($rawCuotas as $id) {
+                    $idInt = (int) $id;
+                    if ($idInt > 0) {
+                        $ids[] = $idInt;
+                    }
+                }
+            }
+        }
+
+        $singleId = $payload['id_socio_cuota'] ?? $payload['socio_cuota_id'] ?? $payload['id'] ?? null;
+        if ($singleId) {
+            $singleInt = (int) $singleId;
+            if ($singleInt > 0) {
+                $ids[] = $singleInt;
+            }
+        }
+
+        return array_values(array_unique($ids));
     }
 
     protected function resolverMomentoPorDefecto(string $tipoTarea): string

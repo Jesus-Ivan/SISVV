@@ -54,18 +54,18 @@ class EjecutarTareaProgramadaJob implements ShouldQueue
         $tarea = $this->tarea->fresh();
 
         if (!$tarea) {
-            Log::warning("EjecutarTareaProgramadaJob: Tarea #{$this->tarea->id} no encontrada en la base de datos.");
+            Log::channel('sistemas')->warning("EjecutarTareaProgramadaJob: Tarea #{$this->tarea->id} no encontrada en la base de datos.");
             return;
         }
 
         // Idempotencia: Si ya fue ejecutada o cancelada, no re-procesar
         if ($tarea->esEjecutada()) {
-            Log::info("EjecutarTareaProgramadaJob: Tarea #{$tarea->id} ya se encuentra EJECUTADA. Omitiendo.");
+            Log::channel('sistemas')->info("EjecutarTareaProgramadaJob: Tarea #{$tarea->id} ya se encuentra EJECUTADA. Omitiendo.");
             return;
         }
 
         if ($tarea->esCancelada()) {
-            Log::info("EjecutarTareaProgramadaJob: Tarea #{$tarea->id} se encuentra CANCELADA. Omitiendo.");
+            Log::channel('sistemas')->info("EjecutarTareaProgramadaJob: Tarea #{$tarea->id} se encuentra CANCELADA. Omitiendo.");
             return;
         }
 
@@ -73,7 +73,7 @@ class EjecutarTareaProgramadaJob implements ShouldQueue
             // Ejecución de la tarea mediante el servicio unificado
             $service->ejecutarTarea($tarea);
         } catch (Throwable $e) {
-            Log::error("EjecutarTareaProgramadaJob: Error al ejecutar tarea #{$tarea->id}: {$e->getMessage()}", [
+            Log::channel('sistemas')->error("EjecutarTareaProgramadaJob: Error al ejecutar tarea #{$tarea->id}: {$e->getMessage()}", [
                 'tarea_id'   => $tarea->id,
                 'tipo_tarea' => $tarea->tipo_tarea,
                 'exception'  => $e,
@@ -101,7 +101,7 @@ class EjecutarTareaProgramadaJob implements ShouldQueue
                 );
             }
         } catch (Throwable $fallbackError) {
-            Log::critical("EjecutarTareaProgramadaJob::failed: No se pudo actualizar estado a FALLIDA para tarea #{$this->tarea->id}: {$fallbackError->getMessage()}");
+            Log::channel('sistemas')->critical("EjecutarTareaProgramadaJob::failed: No se pudo actualizar estado a FALLIDA para tarea #{$this->tarea->id}: {$fallbackError->getMessage()}");
         }
     }
 }

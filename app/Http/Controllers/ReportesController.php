@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Constants\PuntosConstants;
 use App\Constants\AlmacenConstants;
+use App\Exports\AuditoriaExport;
 use App\Exports\CarteraVencidaExport;
 use App\Exports\CruceInventarioExport;
 use App\Exports\EntradasExport;
@@ -31,6 +32,7 @@ use App\Models\EstadoCuenta;
 use App\Models\Facturas;
 use App\Models\Grupos;
 use App\Models\Insumo;
+use App\Models\MovimientoAuditoria;
 use App\Models\OrdenCompra;
 use App\Models\PeriodoNomina;
 use App\Models\Presentacion;
@@ -987,6 +989,75 @@ class ReportesController extends Controller
             ->get();
 
         return (new FirmasExport($resultados))->download("Firmas x Cobrar - {$validated['fechaFin']}.xlsx");
+    }
+
+    /**
+     * Genera reporte Excel multi-hoja (por categoría con registros) de movimientos_auditoria.
+     */
+    public function reporteAuditoria(Request $request)
+    {
+        $validated = $request->validate([
+            'fechaInicio'  => ['required', 'date'],
+            'fechaFin'     => ['required', 'date', 'after_or_equal:fechaInicio'],
+            'filtroTipo'   => ['nullable', 'string', 'max:80'],
+            'departamento' => ['nullable', 'string', 'max:50'],
+            'idSocio'      => ['nullable', 'integer', 'min:1'],
+        ], [
+            'fechaInicio.required'    => 'La fecha de inicio es obligatoria.',
+            'fechaFin.required'       => 'La fecha de fin es obligatoria.',
+            'fechaFin.after_or_equal' => 'La fecha de fin debe ser igual o posterior a la fecha de inicio.',
+            'idSocio.integer'         => 'El número de socio debe ser un número entero válido.',
+        ]);
+
+        $fechaInicio = $validated['fechaInicio'];
+        $fechaFin = $validated['fechaFin'];
+        $filtroTipo = trim((string) ($validated['filtroTipo'] ?? ''));
+        $departamento = trim((string) ($validated['departamento'] ?? ''));
+        $idSocio = $validated['idSocio'] ?? null;
+
+        $query = MovimientoAuditoria::query()
+            ->porRangoFechas($fechaInicio, $fechaFin);
+
+        if ($filtroTipo !== '' && $filtroTipo !== 'TODOS') {
+            $categorias = MovimientoAuditoria::categorias();
+
+            if (str_starts_with($filtroTipo, 'CAT:')) {
+                $catKey = substr($filtroTipo, 4);
+                if (isset($categorias[$catKey])) {
+                    $query->porTipo($categorias[$catKey]['tipos']);
+                }
+            } elseif (str_starts_with($filtroTipo, 'TIPO:')) {
+                $tipoExacto = substr($filtroTipo, 5);
+                if (in_array($tipoExacto, MovimientoAuditoria::TIPOS_VALIDOS, true)) {
+                    $query->porTipo($tipoExacto);
+                }
+            } elseif (in_array($filtroTipo, MovimientoAuditoria::TIPOS_VALIDOS, true)) {
+                $query->porTipo($filtroTipo);
+            }
+        }
+
+        if ($departamento !== '' && $departamento !== 'TODOS') {
+            $query->porDepartamento($departamento);
+        }
+
+        if ($idSocio !== null) {
+            $query->porSocio((int) $idSocio);
+        }
+
+        $movimientos = $query
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        if ($movimientos->isEmpty()) {
+            return back()
+                ->withInput()
+                ->with('auditoria_warning', "No se encontraron movimientos de auditoría entre {$fechaInicio} y {$fechaFin} con los filtros seleccionados.");
+        }
+
+        $nombreArchivo = "Reporte Auditoria {$fechaInicio} - {$fechaFin}.xlsx";
+
+        return Excel::download(new AuditoriaExport($movimientos), $nombreArchivo);
     }
 
     /**

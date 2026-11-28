@@ -12,7 +12,6 @@ use App\Models\IntegrantesSocio;
 use App\Models\Locker;
 use App\Models\Membresias;
 use App\Models\MovimientoAuditoria;
-use App\Models\MovimientoLocker;
 use App\Models\Socio;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
@@ -958,7 +957,7 @@ class TareasProgramadasTest extends TestCase
     }
 
     /**
-     * Obs 7: ASIGNACION_CUOTA_FIJA con locker disponible integra LockerService (movimiento_locker e historial_asignacion_locker).
+     * Obs 7: ASIGNACION_CUOTA_FIJA con locker disponible integra LockerService (movimientos_auditoria e historial_asignacion_locker).
      */
     public function test_asignacion_cuota_fija_con_locker_disponible_integra_locker_service(): void
     {
@@ -1006,11 +1005,14 @@ class TareasProgramadasTest extends TestCase
             'fecha_fin' => null,
         ]);
 
-        $this->assertDatabaseHas('movimiento_locker', [
-            'id_locker' => $locker->id_locker,
-            'id_socio' => $socio->id,
-            'tipo_movimiento' => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[0],
-            'observaciones' => 'Asignación programada de locker',
+        $this->assertDatabaseHas('movimientos_auditoria', [
+            'tipo_movimiento' => MovimientoAuditoria::TIPO_ASIGNACION_LOCKER,
+            'entidad_tipo'    => 'Locker',
+            'entidad_id'      => (string) $locker->id_locker,
+            'id_socio'        => $socio->id,
+            'origen'          => MovimientoAuditoria::ORIGEN_PROGRAMADO,
+            'departamento'    => MovimientoAuditoria::DEPTO_SISTEMAS,
+            'descripcion'     => 'Asignación programada de locker',
         ]);
 
         // Un locker ya ocupado no puede volver a programarse para asignación nueva

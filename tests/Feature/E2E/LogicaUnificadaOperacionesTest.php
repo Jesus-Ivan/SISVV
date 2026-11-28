@@ -132,7 +132,6 @@ class LogicaUnificadaOperacionesTest extends TestCase
         $socioCuota = SocioCuota::create([
             'id_socio' => $socio->id,
             'id_cuota' => $cuota->id,
-            'auto_delete' => true,
         ]);
         $socioCuota->delete(); // Soft delete
 
@@ -580,7 +579,6 @@ class LogicaUnificadaOperacionesTest extends TestCase
         SocioCuota::create([
             'id_socio' => $socio->id,
             'id_cuota' => $cuotaInd->id,
-            'auto_delete' => true,
         ]);
 
         $component = new \App\Livewire\Recepcion\SociosEditar();
@@ -628,7 +626,6 @@ class LogicaUnificadaOperacionesTest extends TestCase
         SocioCuota::create([
             'id_socio' => $socio->id,
             'id_cuota' => $cuota->id,
-            'auto_delete' => true,
         ]);
 
         $service = app(\App\Services\SocioService::class);
@@ -673,7 +670,6 @@ class LogicaUnificadaOperacionesTest extends TestCase
         $socioCuota = SocioCuota::create([
             'id_socio' => $socio->id,
             'id_cuota' => $cuotaMen->id,
-            'auto_delete' => true,
         ]);
 
         $service = app(\App\Services\SocioService::class);
@@ -700,8 +696,8 @@ class LogicaUnificadaOperacionesTest extends TestCase
         $cuotaInd = Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['descripcion' => 'Cuota IND MEN', 'monto' => 1500.00]);
         $cuotaEve = Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['descripcion' => 'Cuota EVE MEN', 'monto' => 800.00]);
 
-        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaInd->id, 'auto_delete' => true]);
-        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaEve->id, 'auto_delete' => true]);
+        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaInd->id]);
+        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaEve->id]);
 
         $service = app(\App\Services\SocioService::class);
         // Sincronizamos conservando únicamente IND (EVE fue removida)
@@ -777,8 +773,8 @@ class LogicaUnificadaOperacionesTest extends TestCase
         $cuotaInd = Cuota::firstOrCreate(['clave_membresia' => 'IND', 'tipo' => 'MEN'], ['descripcion' => 'Cuota IND MEN', 'monto' => 1500.00]);
         $cuotaEve = Cuota::firstOrCreate(['clave_membresia' => 'EVE', 'tipo' => 'MEN'], ['descripcion' => 'Cuota EVE MEN', 'monto' => 800.00]);
 
-        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaInd->id, 'auto_delete' => true]);
-        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaEve->id, 'auto_delete' => true]);
+        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaInd->id]);
+        SocioCuota::create(['id_socio' => $socio->id, 'id_cuota' => $cuotaEve->id]);
 
         $service = app(\App\Services\SocioService::class);
         // Marcamos EVE en CAN, pero IND sigue en MEN
@@ -833,7 +829,6 @@ class LogicaUnificadaOperacionesTest extends TestCase
         $socioCuota = SocioCuota::create([
             'id_socio' => $socio->id,
             'id_cuota' => $cuota->id,
-            'auto_delete' => true,
         ]);
 
         $service = app(\App\Services\SocioService::class);

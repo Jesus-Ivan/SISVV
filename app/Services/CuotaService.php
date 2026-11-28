@@ -76,7 +76,7 @@ class CuotaService
                     'apellido_p'    => $socioModel->apellido_p ?? '',
                     'apellido_m'    => $socioModel->apellido_m ?? '',
                 ];
-                $usuarioLocker = mb_substr($actor ?? (auth()->check() ? auth()->user()->name : 'Sistema'), 0, 50);
+                $usuarioLocker = mb_substr($actor ?? (auth()->check() ? auth()->user()->name : 'Sistema'), 0, 255);
                 $obsLocker = mb_substr($this->resolverMotivo($motivo, "Asignación de cuota fija: {$cuotaModel->descripcion}"), 0, 255);
 
                 $this->lockerService->asignarLocker(
@@ -115,44 +115,55 @@ class CuotaService
     }
 
     /**
-     * Da de baja una cuota fija de un socio. Si está ligada a un casillero,
-     * ejecuta LockerService::bajaLocker para liberar el casillero.
+     * Da de baja una cuota fija de un socio. Si está ligada a un casillero y $liberarLocker es true,
+     * ejecuta LockerService::bajaLocker para liberar el casillero sin duplicar la auditoría de cuota.
      * Registra auditoría BAJA_CUOTA_FIJA.
      */
     public function darDeBajaCuotaFija(
         int|SocioCuota $socioCuota,
         ?string $motivo = null,
-        ?string $actor = null
+        ?string $actor = null,
+        bool $liberarLocker = true
     ): void {
         $sc = $socioCuota instanceof SocioCuota
-            ? $socioCuota
+            ? $socioCuota->loadMissing(['cuota', 'locker'])
             : SocioCuota::with(['cuota', 'locker'])->findOrFail($socioCuota);
 
         if ($sc->trashed()) {
             throw new LogicException("La cuota fija #{$sc->id} ya se encuentra dada de baja.");
         }
 
-        DB::transaction(function () use ($sc, $motivo, $actor) {
+        DB::transaction(function () use ($sc, $motivo, $actor, $liberarLocker) {
+            $descripcionCuota = $sc->cuota?->descripcion;
+
             $datosAnteriores = [
                 'id'                  => $sc->id,
                 'id_socio'            => $sc->id_socio,
                 'id_cuota'            => $sc->id_cuota,
+                'descripcion_cuota'   => $descripcionCuota,
                 'id_locker'           => $sc->id_locker,
-                'monto_personalizado' => $sc->monto_personalizado !== null ? (float)$sc->monto_personalizado : null,
+                'monto_personalizado' => $sc->monto_personalizado !== null ? (float) $sc->monto_personalizado : null,
                 'texto_concepto'      => $sc->texto_concepto,
                 'posicion_texto'      => $sc->posicion_texto,
             ];
 
-            // Si está vinculado a un locker, liberar casillero a través de LockerService
-            if ($sc->id_locker) {
+            // Si está vinculado a un locker, liberar casillero a través de LockerService sin duplicar BAJA_CUOTA_FIJA
+            if ($liberarLocker && $sc->id_locker) {
                 $nombreActor = $actor ?? (auth()->check() ? auth()->user()->name : 'Sistema');
-                $this->lockerService->bajaLocker($sc->id_locker, $nombreActor, $motivo ?? 'Baja de cuota fija vinculada a casillero');
+                $this->lockerService->bajaLocker(
+                    $sc->id_locker,
+                    $nombreActor,
+                    $motivo ?? 'Baja de cuota fija vinculada a casillero',
+                    auditarBajaCuota: false
+                );
             }
 
             // Asegurar soft-delete de SocioCuota (si bajaLocker no lo eliminó o era cuota sin locker)
             if ($sc->exists && !$sc->trashed()) {
                 $sc->delete();
             }
+
+            $sufijoCuota = $descripcionCuota ? " ({$descripcionCuota})" : '';
 
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_CUOTA_FIJA,
@@ -163,9 +174,115 @@ class CuotaService
                 usuarioNombre: $actor,
                 datosAnteriores: $datosAnteriores,
                 datosNuevos: ['deleted_at' => now()->toDateTimeString()],
-                descripcion: $this->resolverMotivo($motivo, "Baja de cuota fija #{$sc->id}")
+                descripcion: $this->resolverMotivo($motivo, "Baja de cuota fija #{$sc->id}{$sufijoCuota}")
             );
         });
+    }
+
+    /**
+     * Da de baja una colección de cuotas fijas en cascada emitiendo BAJA_CUOTA_FIJA por cada una.
+     * Omite de forma segura cuotas que ya estén soft-deleted.
+     */
+    public function darDeBajaCuotasEnCascada(
+        iterable $socioCuotas,
+        string $motivoCascada,
+        ?string $actor = null,
+        bool $liberarLocker = false
+    ): int {
+        $eliminadas = 0;
+
+        foreach ($socioCuotas as $sc) {
+            if (!$sc instanceof SocioCuota) {
+                $sc = SocioCuota::with(['cuota', 'locker'])->find($sc);
+            }
+
+            if (!$sc || $sc->trashed()) {
+                continue;
+            }
+
+            $this->darDeBajaCuotaFija($sc, $motivoCascada, $actor, liberarLocker: $liberarLocker);
+            $eliminadas++;
+        }
+
+        return $eliminadas;
+    }
+
+    /**
+     * Registra en auditoría ASIGNACION_CUOTA_FIJA para cuotas creadas en cascada
+     * (membresías nuevas, reactivaciones, vencimiento de anualidades, etc.).
+     */
+    public function registrarAuditoriaAsignacionCascada(
+        SocioCuota $socioCuota,
+        string $motivoCascada,
+        ?string $actor = null
+    ): void {
+        $socioCuota->loadMissing('cuota');
+        $socio = Socio::withTrashed()->find($socioCuota->id_socio);
+        $socioNombre = $socio ? trim("{$socio->nombre} {$socio->apellido_p} {$socio->apellido_m}") : null;
+        $descripcionCuota = $socioCuota->cuota?->descripcion;
+
+        $this->auditoriaService->registrarMovimiento(
+            tipoMovimiento: MovimientoAuditoria::TIPO_ASIGNACION_CUOTA_FIJA,
+            entidadTipo: 'SocioCuota',
+            entidadId: $socioCuota->id,
+            idSocio: $socioCuota->id_socio,
+            socioNombre: $socioNombre,
+            idUsuario: auth()->id() ?? null,
+            usuarioNombre: $actor,
+            datosAnteriores: null,
+            datosNuevos: [
+                'id'                  => $socioCuota->id,
+                'id_socio'            => $socioCuota->id_socio,
+                'id_cuota'            => $socioCuota->id_cuota,
+                'id_locker'           => $socioCuota->id_locker,
+                'monto_personalizado' => $socioCuota->monto_personalizado,
+                'descripcion_cuota'   => $descripcionCuota,
+            ],
+            descripcion: $this->resolverMotivo(
+                $motivoCascada,
+                'Asignación de cuota fija' . ($descripcionCuota ? ": {$descripcionCuota}" : " #{$socioCuota->id}")
+            )
+        );
+    }
+
+    /**
+     * Registra en auditoría CAMBIO_CUOTA_FIJA cuando una cuota de membresía cambia su id_cuota
+     * (por ejemplo transición MEN <-> INA).
+     */
+    public function registrarAuditoriaCambioCuotaCascada(
+        SocioCuota $socioCuota,
+        int $idCuotaAnterior,
+        ?string $descripcionAnterior,
+        int $idCuotaNueva,
+        ?string $descripcionNueva,
+        string $motivoCascada,
+        ?string $actor = null
+    ): void {
+        $socio = Socio::withTrashed()->find($socioCuota->id_socio);
+        $socioNombre = $socio ? trim("{$socio->nombre} {$socio->apellido_p} {$socio->apellido_m}") : null;
+
+        $this->auditoriaService->registrarMovimiento(
+            tipoMovimiento: MovimientoAuditoria::TIPO_CAMBIO_CUOTA_FIJA,
+            entidadTipo: 'SocioCuota',
+            entidadId: $socioCuota->id,
+            idSocio: $socioCuota->id_socio,
+            socioNombre: $socioNombre,
+            idUsuario: auth()->id() ?? null,
+            usuarioNombre: $actor,
+            datosAnteriores: [
+                'id'                => $socioCuota->id,
+                'id_socio'          => $socioCuota->id_socio,
+                'id_cuota'          => $idCuotaAnterior,
+                'descripcion_cuota' => $descripcionAnterior,
+            ],
+            datosNuevos: [
+                'id'                => $socioCuota->id,
+                'id_socio'          => $socioCuota->id_socio,
+                'id_cuota'          => $idCuotaNueva,
+                'descripcion_cuota' => $descripcionNueva,
+            ],
+            descripcion: $motivoCascada
+        );
     }
 
     /**

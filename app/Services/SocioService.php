@@ -22,11 +22,13 @@ class SocioService
     public function __construct(
         protected ?AuditoriaService $auditoriaService = null,
         protected ?LockerService $lockerService = null,
-        protected ?IntegranteService $integranteService = null
+        protected ?IntegranteService $integranteService = null,
+        protected ?CuotaService $cuotaService = null
     ) {
         $this->auditoriaService = $auditoriaService ?? app(AuditoriaService::class);
         $this->lockerService = $lockerService ?? app(LockerService::class);
         $this->integranteService = $integranteService ?? app(IntegranteService::class);
+        $this->cuotaService = $cuotaService ?? app(CuotaService::class);
     }
 
     /**
@@ -61,7 +63,12 @@ class SocioService
 
                 $cuota = $this->resolverCuotaRecurrenteParaMembresia($clave, 'MEN');
                 if ($cuota) {
-                    $this->crearCuotaMembresia($socio->id, $cuota->id);
+                    $this->crearCuotaMembresia(
+                        $socio->id,
+                        $cuota->id,
+                        "[Cascada automática - alta de socio] Cuota inicial de membresía {$clave}",
+                        $actor
+                    );
                 }
             }
 
@@ -113,12 +120,14 @@ class SocioService
 
             // 1. Snapshot de membresías y cuotas previas
             $membresiasPrevias = SocioMembresia::where('id_socio', $socioModel->id)->get();
-            $cuotasPrevias = SocioCuota::where('id_socio', $socioModel->id)
-                ->get(['id', 'id_cuota', 'id_locker'])
+            $cuotasPrevias = SocioCuota::with('cuota')
+                ->where('id_socio', $socioModel->id)
+                ->get()
                 ->map(fn($sc) => [
-                    'id'        => $sc->id,
-                    'id_cuota'  => $sc->id_cuota,
-                    'id_locker' => $sc->id_locker,
+                    'id'                => $sc->id,
+                    'id_cuota'          => $sc->id_cuota,
+                    'descripcion_cuota' => $sc->cuota?->descripcion,
+                    'id_locker'         => $sc->id_locker,
                 ])
                 ->toArray();
 
@@ -130,13 +139,42 @@ class SocioService
                 'cuotas' => $cuotasPrevias,
             ];
 
-            // 2. Dejar únicamente la membresía de mayor costo en estado 'CAN', eliminar el resto
+            // 2. Dejar únicamente la membresía de mayor costo en estado 'CAN', eliminar y auditar el resto
             $claveMayorCosto = $this->obtenerMembresiaMayorCosto($socioModel->id, $membresiasPrevias);
+            $motivoOrigen = ($motivo !== null && trim($motivo) !== '') ? trim($motivo) : null;
 
             if ($claveMayorCosto) {
-                SocioMembresia::where('id_socio', $socioModel->id)
+                $membresiasSecundarias = SocioMembresia::where('id_socio', $socioModel->id)
                     ->where('clave_membresia', '!=', $claveMayorCosto)
-                    ->delete();
+                    ->get();
+
+                if ($membresiasSecundarias->isNotEmpty()) {
+                    SocioMembresia::where('id_socio', $socioModel->id)
+                        ->where('clave_membresia', '!=', $claveMayorCosto)
+                        ->delete();
+
+                    foreach ($membresiasSecundarias as $mbSec) {
+                        $descMbSec = $motivoOrigen
+                            ? "[Cascada automática - baja temporal] Baja de membresía secundaria {$mbSec->clave_membresia}. Motivo origen: {$motivoOrigen}"
+                            : "[Cascada automática - baja temporal] Baja de membresía secundaria {$mbSec->clave_membresia}";
+
+                        $this->auditoriaService->registrarMovimiento(
+                            tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_MEMBRESIA,
+                            entidadTipo: 'SocioMembresia',
+                            entidadId: $mbSec->clave_membresia,
+                            idSocio: $socioModel->id,
+                            socioNombre: $this->obtenerNombreCompleto($socioModel),
+                            idUsuario: auth()->id() ?? null,
+                            usuarioNombre: $actor,
+                            datosAnteriores: [
+                                'clave_membresia' => $mbSec->clave_membresia,
+                                'estado'          => $mbSec->estado,
+                            ],
+                            datosNuevos: null,
+                            descripcion: $descMbSec
+                        );
+                    }
+                }
 
                 SocioMembresia::updateOrCreate(
                     ['id_socio' => $socioModel->id, 'clave_membresia' => $claveMayorCosto],
@@ -146,11 +184,27 @@ class SocioService
                 SocioMembresia::where('id_socio', $socioModel->id)->update(['estado' => 'CAN']);
             }
 
-            // 3. Liberar casilleros del socio
+            // 3. Liberar casilleros del socio (audita BAJA_LOCKER y BAJA_CUOTA_FIJA de su cuota ligada)
             $this->liberarLockersDeSocio($socioModel->id, $nombreActor, $motivo ?? 'Baja temporal del socio');
 
-            // 4. Eliminar TODAS las cuotas fijas activas del socio en socios_cuotas (membresías, lockers y adicionales)
-            SocioCuota::where('id_socio', $socioModel->id)->delete();
+            // 4. Eliminar y auditar TODAS las cuotas fijas restantes del socio en socios_cuotas
+            // (membresías, lockers sin id_locker y cuotas adicionales como resguardo de carrito)
+            $cuotasRestantes = SocioCuota::with('cuota')
+                ->where('id_socio', $socioModel->id)
+                ->get();
+
+            if ($cuotasRestantes->isNotEmpty()) {
+                $motivoCuotas = $motivoOrigen
+                    ? "[Cascada automática - baja temporal] Motivo origen: {$motivoOrigen}"
+                    : '[Cascada automática - baja temporal] Eliminación de cuota fija por baja temporal del socio';
+
+                $this->cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasRestantes,
+                    $motivoCuotas,
+                    $actor,
+                    liberarLocker: false
+                );
+            }
 
             // 5. Registrar en bitácora de auditoría
             $this->auditoriaService->registrarMovimiento(
@@ -201,21 +255,48 @@ class SocioService
                 ])
                 ->toArray();
 
-            // 1. Liberar casilleros asignados al socio
-            $this->liberarLockersDeSocio($socioModel->id, $nombreActor, $motivo ?? 'Baja definitiva del socio');
-
-            // 2. Eliminar de socios_cuotas únicamente las cuotas de casillero (con o sin id_locker)
-            $queryCuotasLocker = SocioCuota::where('id_socio', $socioModel->id)
+            // Snapshot de IDs de cuotas de locker antes de liberar casilleros físicos
+            $idsCuotasLockerPrevias = SocioCuota::where('id_socio', $socioModel->id)
                 ->where(function ($q) {
                     $q->whereNotNull('id_locker')
                         ->orWhereHas('cuota', function ($c) {
                             $c->where('descripcion', 'like', '%LOCKER%')
                                 ->orWhere('tipo', 'like', '%LOC%');
                         });
-                });
+                })
+                ->pluck('id')
+                ->all();
 
-            $idsCuotasLockerEliminadas = (clone $queryCuotasLocker)->pluck('id')->all();
-            $queryCuotasLocker->delete();
+            // 1. Liberar casilleros asignados al socio (audita BAJA_LOCKER y BAJA_CUOTA_FIJA de su cuota ligada)
+            $this->liberarLockersDeSocio($socioModel->id, $nombreActor, $motivo ?? 'Baja definitiva del socio');
+
+            // 2. Eliminar y auditar de socios_cuotas las cuotas de casillero restantes (p. ej. sin id_locker)
+            $cuotasLockerRestantes = SocioCuota::with('cuota')
+                ->where('id_socio', $socioModel->id)
+                ->where(function ($q) {
+                    $q->whereNotNull('id_locker')
+                        ->orWhereHas('cuota', function ($c) {
+                            $c->where('descripcion', 'like', '%LOCKER%')
+                                ->orWhere('tipo', 'like', '%LOC%');
+                        });
+                })
+                ->get();
+
+            if ($cuotasLockerRestantes->isNotEmpty()) {
+                $motivoOrigen = ($motivo !== null && trim($motivo) !== '') ? trim($motivo) : null;
+                $motivoCuotas = $motivoOrigen
+                    ? "[Cascada automática - baja definitiva] Motivo origen: {$motivoOrigen}"
+                    : '[Cascada automática - baja definitiva] Eliminación de cuota de casillero por baja definitiva del socio';
+
+                $this->cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasLockerRestantes,
+                    $motivoCuotas,
+                    $actor,
+                    liberarLocker: false
+                );
+            }
+
+            $idsCuotasLockerEliminadas = $idsCuotasLockerPrevias;
 
             // 3. Ejecutar soft delete únicamente del socio
             $socioModel->delete();
@@ -322,7 +403,12 @@ class SocioService
 
                         $cuotaRecurrente = $this->resolverCuotaRecurrenteParaMembresia($clave, $estadoDest);
                         if ($cuotaRecurrente) {
-                            $this->crearCuotaMembresia($socioModel->id, $cuotaRecurrente->id);
+                            $this->crearCuotaMembresia(
+                                $socioModel->id,
+                                $cuotaRecurrente->id,
+                                "[Cascada automática - reactivación de socio] Cuota recurrente de membresía {$clave}",
+                                $actor
+                            );
                         }
                     }
                 }
@@ -341,7 +427,12 @@ class SocioService
 
                     $cuotaRecurrente = $this->resolverCuotaRecurrenteParaMembresia($mb->clave_membresia, $estadoObjetivo);
                     if ($cuotaRecurrente) {
-                        $this->crearCuotaMembresia($socioModel->id, $cuotaRecurrente->id);
+                        $this->crearCuotaMembresia(
+                            $socioModel->id,
+                            $cuotaRecurrente->id,
+                            "[Cascada automática - reactivación de socio] Cuota recurrente de membresía {$mb->clave_membresia}",
+                            $actor
+                        );
                     }
                 }
             }
@@ -449,15 +540,30 @@ class SocioService
                 'estado'          => $estadoFinal,
             ]);
 
-            // 2. Intercambiar cuota recurrente en socios_cuotas
-            $cuotasViejas = Cuota::where('clave_membresia', $claveActual)->pluck('id');
-            SocioCuota::where('id_socio', $socioModel->id)
-                ->whereIn('id_cuota', $cuotasViejas)
-                ->delete();
+            // 2. Intercambiar cuota recurrente en socios_cuotas (auditado en cascada)
+            $cuotasViejasIds = Cuota::where('clave_membresia', $claveActual)->pluck('id');
+            $cuotasViejasActivas = SocioCuota::with('cuota')
+                ->where('id_socio', $socioModel->id)
+                ->whereIn('id_cuota', $cuotasViejasIds)
+                ->get();
+
+            if ($cuotasViejasActivas->isNotEmpty()) {
+                $this->cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasViejasActivas,
+                    "[Cascada automática - cambio de membresía {$claveActual} -> {$claveNueva}] Baja de cuota anterior",
+                    $actor,
+                    liberarLocker: false
+                );
+            }
 
             $cuotaNueva = $this->resolverCuotaRecurrenteParaMembresia($claveNueva, $estadoFinal);
             if ($cuotaNueva) {
-                $this->crearCuotaMembresia($socioModel->id, $cuotaNueva->id);
+                $this->crearCuotaMembresia(
+                    $socioModel->id,
+                    $cuotaNueva->id,
+                    "[Cascada automática - cambio de membresía {$claveActual} -> {$claveNueva}] Asignación de cuota nueva",
+                    $actor
+                );
             }
 
             // 2.1 Sincronizar preventivamente anualidades futuras/programadas vigentes
@@ -545,7 +651,12 @@ class SocioService
 
             $cuotaDeseada = $this->resolverCuotaRecurrenteParaMembresia($claveMembresia, $estadoNuevo);
             if ($cuotaDeseada) {
-                $this->crearCuotaMembresia($socioModel->id, $cuotaDeseada->id);
+                $this->crearCuotaMembresia(
+                    $socioModel->id,
+                    $cuotaDeseada->id,
+                    "[Cascada automática - cambio de estado {$claveMembresia} ({$estadoAnterior} -> {$estadoNuevo})]",
+                    $actor
+                );
             }
 
             $this->auditoriaService->registrarMovimiento(
@@ -614,7 +725,12 @@ class SocioService
 
             $cuota = $this->resolverCuotaRecurrenteParaMembresia($claveMembresia, $estado);
             if ($cuota) {
-                $this->crearCuotaMembresia($socioModel->id, $cuota->id);
+                $this->crearCuotaMembresia(
+                    $socioModel->id,
+                    $cuota->id,
+                    "[Cascada automática - adquisición de membresía extra {$claveMembresia}]",
+                    $actor
+                );
             }
 
             $this->auditoriaService->registrarMovimiento(
@@ -686,10 +802,20 @@ class SocioService
                 ->where('clave_membresia', $claveMembresia)
                 ->delete();
 
-            $cuotas = Cuota::where('clave_membresia', $claveMembresia)->pluck('id');
-            SocioCuota::where('id_socio', $socioModel->id)
-                ->whereIn('id_cuota', $cuotas)
-                ->delete();
+            $cuotasIds = Cuota::where('clave_membresia', $claveMembresia)->pluck('id');
+            $cuotasActivas = SocioCuota::with('cuota')
+                ->where('id_socio', $socioModel->id)
+                ->whereIn('id_cuota', $cuotasIds)
+                ->get();
+
+            if ($cuotasActivas->isNotEmpty()) {
+                $this->cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasActivas,
+                    "[Cascada automática - baja de membresía {$claveMembresia}] Eliminación de cuota recurrente",
+                    $actor,
+                    liberarLocker: false
+                );
+            }
 
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_MEMBRESIA,
@@ -881,11 +1007,28 @@ class SocioService
 
                             if ($estadoDeseado === 'ANU') {
                                 $cuotasMembresia = Cuota::where('clave_membresia', $clave)->pluck('id');
-                                SocioCuota::where('id_socio', $idSocio)->whereIn('id_cuota', $cuotasMembresia)->delete();
+                                $cuotasAnuActivas = SocioCuota::with('cuota')
+                                    ->where('id_socio', $idSocio)
+                                    ->whereIn('id_cuota', $cuotasMembresia)
+                                    ->get();
+
+                                if ($cuotasAnuActivas->isNotEmpty()) {
+                                    $this->cuotaService->darDeBajaCuotasEnCascada(
+                                        $cuotasAnuActivas,
+                                        "[Cascada automática - sincronización estado ANU {$clave}]",
+                                        $nombreActor,
+                                        liberarLocker: false
+                                    );
+                                }
                             } else {
                                 $cuotaDeseada = $this->resolverCuotaRecurrenteParaMembresia($clave, $estadoDeseado);
                                 if ($cuotaDeseada) {
-                                    $this->crearCuotaMembresia($idSocio, $cuotaDeseada->id);
+                                    $this->crearCuotaMembresia(
+                                        $idSocio,
+                                        $cuotaDeseada->id,
+                                        "[Cascada automática - sincronización de membresía {$clave}]",
+                                        $nombreActor
+                                    );
                                 }
                             }
                         }
@@ -929,7 +1072,12 @@ class SocioService
                 if (!$cuotaActivaExiste) {
                     $cuotaRecuperada = $this->resolverCuotaRecurrenteParaMembresia($clave, $estadoDeseado);
                     if ($cuotaRecuperada) {
-                        $this->crearCuotaMembresia($idSocio, $cuotaRecuperada->id);
+                        $this->crearCuotaMembresia(
+                            $idSocio,
+                            $cuotaRecuperada->id,
+                            "[Cascada automática - sincronización idempotente de membresía {$clave}]",
+                            $nombreActor
+                        );
                     }
                 }
             }
@@ -1188,14 +1336,20 @@ class SocioService
 
     /**
      * Crea o actualiza una cuota activa para el socio garantizando unicidad por (id_socio, clave_membresia)
-     * cuando la cuota pertenece a una membresía. No utiliza ni modifica auto_delete.
+     * cuando la cuota pertenece a una membresía, auditando altas, cambios y depuración de duplicados.
      */
-    public function crearCuotaMembresia(int $idSocio, int $idCuota): SocioCuota
-    {
+    public function crearCuotaMembresia(
+        int $idSocio,
+        int $idCuota,
+        ?string $motivoCascada = null,
+        ?string $actor = null
+    ): SocioCuota {
         $cuota = Cuota::find($idCuota);
+        $motivoBase = $motivoCascada ?? '[Cascada automática - sincronización de membresía]';
 
         if ($cuota && !empty($cuota->clave_membresia)) {
-            $existentesMismaMembresia = SocioCuota::where('id_socio', $idSocio)
+            $existentesMismaMembresia = SocioCuota::with('cuota')
+                ->where('id_socio', $idSocio)
                 ->whereHas('cuota', fn($q) => $q->where('clave_membresia', $cuota->clave_membresia))
                 ->orderBy('id')
                 ->get();
@@ -1205,16 +1359,32 @@ class SocioService
                     ?? $existentesMismaMembresia->first();
 
                 if ((int) $principal->id_cuota !== (int) $idCuota) {
+                    $idCuotaAnterior = (int) $principal->id_cuota;
+                    $descAnterior = $principal->cuota?->descripcion;
                     $principal->update(['id_cuota' => $idCuota]);
+
+                    $this->cuotaService->registrarAuditoriaCambioCuotaCascada(
+                        $principal,
+                        $idCuotaAnterior,
+                        $descAnterior,
+                        (int) $idCuota,
+                        $cuota->descripcion,
+                        $motivoBase,
+                        $actor
+                    );
                 }
 
-                $idsSobrantes = $existentesMismaMembresia
+                $sobrantes = $existentesMismaMembresia
                     ->where('id', '!=', $principal->id)
-                    ->pluck('id')
-                    ->all();
+                    ->values();
 
-                if (!empty($idsSobrantes)) {
-                    SocioCuota::whereIn('id', $idsSobrantes)->delete();
+                if ($sobrantes->isNotEmpty()) {
+                    $this->cuotaService->darDeBajaCuotasEnCascada(
+                        $sobrantes,
+                        "{$motivoBase} Depuración de cuota duplicada",
+                        $actor,
+                        liberarLocker: false
+                    );
                 }
 
                 return $principal->fresh();
@@ -1229,10 +1399,18 @@ class SocioService
             }
         }
 
-        return SocioCuota::create([
+        $creada = SocioCuota::create([
             'id_socio' => $idSocio,
             'id_cuota' => $idCuota,
         ]);
+
+        $this->cuotaService->registrarAuditoriaAsignacionCascada(
+            $creada,
+            $motivoBase,
+            $actor
+        );
+
+        return $creada;
     }
 
     /**

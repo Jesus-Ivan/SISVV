@@ -15,7 +15,6 @@ use App\Models\IntegrantesSocio;
 use App\Models\Locker;
 use App\Models\Membresias;
 use App\Models\MovimientoAuditoria;
-use App\Models\MovimientoLocker;
 use App\Models\Socio;
 use App\Models\SocioCuota;
 use App\Models\SocioMembresia;
@@ -323,8 +322,8 @@ class AuditoriaRecepcionYTareasHardeningTest extends TestCase
             'estado_actual' => LockersConstants::ENUM_ESTADO_LOCKER[0],
         ]);
 
-        // Sin ningún registro en historial_asignacion_locker y actor > 50 caracteres
-        $actorLargo = str_repeat('UsuarioMuyLargoSistema_', 4);
+        // Sin ningún registro en historial_asignacion_locker y actor > 255 caracteres
+        $actorLargo = str_repeat('UsuarioMuyLargoSistema_', 14);
         $lockerService = app(LockerService::class);
 
         $lockerService->removerIntegrante($locker1->id_locker, $actorLargo, 'Motivo cascada sin historial');
@@ -337,9 +336,18 @@ class AuditoriaRecepcionYTareasHardeningTest extends TestCase
         $lockerService->bajaLocker($locker2->id_locker, $actorLargo, 'Baja sin historial');
         $this->assertEquals(LockersConstants::ENUM_ESTADO_LOCKER[0], $locker2->fresh()->estado_actual);
 
-        $mov = MovimientoLocker::where('id_locker', $locker2->id_locker)->latest('id_movimiento')->first();
-        $this->assertLessThanOrEqual(50, mb_strlen($mov->usuario_sistema));
+        $mov = MovimientoAuditoria::where('entidad_tipo', 'Locker')
+            ->where('entidad_id', (string) $locker2->id_locker)
+            ->where('tipo_movimiento', MovimientoAuditoria::TIPO_BAJA_LOCKER)
+            ->latest('id')
+            ->first();
+        $this->assertNotNull($mov);
+        $this->assertLessThanOrEqual(255, mb_strlen($mov->usuario_nombre));
 
+        $this->assertDatabaseHas('movimientos_auditoria', [
+            'tipo_movimiento' => MovimientoAuditoria::TIPO_REMOCION_INTEGRANTE_LOCKER,
+            'id_socio'        => $socio->id,
+        ]);
         $this->assertDatabaseHas('movimientos_auditoria', [
             'tipo_movimiento' => MovimientoAuditoria::TIPO_TRANSFERENCIA_LOCKER,
             'id_socio'        => $socio->id,

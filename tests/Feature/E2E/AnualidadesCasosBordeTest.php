@@ -157,7 +157,7 @@ class AnualidadesCasosBordeTest extends TestCase
     }
 
     /**
-     * Caso 1: Convivencia Anual + Mensual sin borrado indiscriminado por auto_delete.
+     * Caso 1: Convivencia Anual + Mensual conservando cuotas fijas no anualizadas.
      */
     public function test_caso_1_convivencia_anual_y_mensual_conserva_lockers_y_resguardos_no_anualizados(): void
     {
@@ -176,28 +176,23 @@ class AnualidadesCasosBordeTest extends TestCase
         $locker1 = $this->crearLocker($socio->id, true);
         $locker2 = $this->crearLocker($socio->id, true);
 
-        // Todas con auto_delete = true (escenario heredado peligroso)
         $scMem = SocioCuota::create([
-            'id_socio'    => $socio->id,
-            'id_cuota'    => $cuotaMemMen->id,
-            'auto_delete' => true,
+            'id_socio' => $socio->id,
+            'id_cuota' => $cuotaMemMen->id,
         ]);
         $scLoc1 = SocioCuota::create([
-            'id_socio'    => $socio->id,
-            'id_cuota'    => $cuotaLocMen->id,
-            'id_locker'   => $locker1->id_locker,
-            'auto_delete' => true,
+            'id_socio'  => $socio->id,
+            'id_cuota'  => $cuotaLocMen->id,
+            'id_locker' => $locker1->id_locker,
         ]);
         $scLoc2 = SocioCuota::create([
-            'id_socio'    => $socio->id,
-            'id_cuota'    => $cuotaLocMen->id,
-            'id_locker'   => $locker2->id_locker,
-            'auto_delete' => true,
+            'id_socio'  => $socio->id,
+            'id_cuota'  => $cuotaLocMen->id,
+            'id_locker' => $locker2->id_locker,
         ]);
         $scRes = SocioCuota::create([
-            'id_socio'    => $socio->id,
-            'id_cuota'    => $cuotaResMen->id,
-            'auto_delete' => true,
+            'id_socio' => $socio->id,
+            'id_cuota' => $cuotaResMen->id,
         ]);
 
         // Anualiza únicamente Membresía + Locker 1 (deja fuera Locker 2 y Resguardo)
@@ -231,7 +226,7 @@ class AnualidadesCasosBordeTest extends TestCase
         $this->assertSoftDeleted('socios_cuotas', ['id' => $scMem->id]);
         $this->assertSoftDeleted('socios_cuotas', ['id' => $scLoc1->id]);
 
-        // Locker 2 y Resguardo deben sobrevivir aunque auto_delete sea true
+        // Locker 2 y Resguardo deben sobrevivir al no formar parte de la anualidad
         $this->assertDatabaseHas('socios_cuotas', ['id' => $scLoc2->id, 'deleted_at' => null]);
         $this->assertDatabaseHas('socios_cuotas', ['id' => $scRes->id, 'deleted_at' => null]);
 
@@ -249,10 +244,10 @@ class AnualidadesCasosBordeTest extends TestCase
     }
 
     /**
-     * Caso 2: Salvaguarda automática contra doble cobro cuando auto_delete = false y cuotas_fijas_eliminar = null,
+     * Caso 2: Salvaguarda automática contra doble cobro cuando cuotas_fijas_eliminar = null,
      * registrando advertencia en storage/logs/sistemas.log.
      */
-    public function test_caso_2_salvaguarda_elimina_doble_cobro_con_auto_delete_false_y_loguea_en_sistemas(): void
+    public function test_caso_2_salvaguarda_elimina_doble_cobro_sin_cuotas_fijas_eliminar_y_loguea_en_sistemas(): void
     {
         $claveMem = 'T2-IND';
         [$cuotaMemMen, $cuotaMemAnu] = $this->crearMembresiaYCuotas($claveMem);
@@ -266,17 +261,14 @@ class AnualidadesCasosBordeTest extends TestCase
         ]);
         $locker = $this->crearLocker($socio->id, true);
 
-        // Cuotas asignadas con auto_delete = false
         $scMem = SocioCuota::create([
-            'id_socio'    => $socio->id,
-            'id_cuota'    => $cuotaMemMen->id,
-            'auto_delete' => false,
+            'id_socio' => $socio->id,
+            'id_cuota' => $cuotaMemMen->id,
         ]);
         $scLoc = SocioCuota::create([
-            'id_socio'    => $socio->id,
-            'id_cuota'    => $cuotaLocMen->id,
-            'id_locker'   => $locker->id_locker,
-            'auto_delete' => false,
+            'id_socio'  => $socio->id,
+            'id_cuota'  => $cuotaLocMen->id,
+            'id_locker' => $locker->id_locker,
         ]);
 
         // Anualidad creada SIN seleccionar cuotas_fijas_eliminar
@@ -395,10 +387,9 @@ class AnualidadesCasosBordeTest extends TestCase
         $lockerA = $this->crearLocker($socioA->id, true);
 
         $scLocA = SocioCuota::create([
-            'id_socio'    => $socioA->id,
-            'id_cuota'    => $cuotaLocMen->id,
-            'id_locker'   => $lockerA->id_locker,
-            'auto_delete' => true,
+            'id_socio'  => $socioA->id,
+            'id_cuota'  => $cuotaLocMen->id,
+            'id_locker' => $lockerA->id_locker,
         ]);
 
         $anualidadA = $this->crearAnualidad([
@@ -434,15 +425,13 @@ class AnualidadesCasosBordeTest extends TestCase
         $lockerB = $this->crearLocker($socioB->id, true);
 
         $scMemB = SocioCuota::create([
-            'id_socio'    => $socioB->id,
-            'id_cuota'    => $cuotaMemMen->id,
-            'auto_delete' => false,
+            'id_socio' => $socioB->id,
+            'id_cuota' => $cuotaMemMen->id,
         ]);
         $scLocB = SocioCuota::create([
-            'id_socio'    => $socioB->id,
-            'id_cuota'    => $cuotaLocMen->id,
-            'id_locker'   => $lockerB->id_locker,
-            'auto_delete' => false,
+            'id_socio'  => $socioB->id,
+            'id_cuota'  => $cuotaLocMen->id,
+            'id_locker' => $lockerB->id_locker,
         ]);
 
         $anualidadB = $this->crearAnualidad([

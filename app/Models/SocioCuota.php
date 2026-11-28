@@ -23,7 +23,6 @@ class SocioCuota extends Model
         'monto_personalizado',
         'texto_concepto',
         'posicion_texto',
-        'auto_delete',
         'deleted_at',
     ];
 

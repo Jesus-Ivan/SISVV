@@ -491,6 +491,8 @@ class AuditoriaServiceTest extends TestCase
             'TIPO_BAJA_LOCKER',
             'TIPO_TRANSFERENCIA_LOCKER',
             'TIPO_MANTENIMIENTO_LOCKER',
+            'TIPO_SALIDA_MANTENIMIENTO_LOCKER',
+            'TIPO_REMOCION_INTEGRANTE_LOCKER',
         ];
 
         foreach ($constantesEsperadas as $constante) {
@@ -500,7 +502,7 @@ class AuditoriaServiceTest extends TestCase
             );
         }
 
-        $this->assertCount(26, MovimientoAuditoria::TIPOS_VALIDOS);
+        $this->assertCount(28, MovimientoAuditoria::TIPOS_VALIDOS);
     }
 
     public function test_resolver_departamento_actual_por_ruta_http(): void

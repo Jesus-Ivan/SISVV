@@ -607,7 +607,7 @@ class FacturacionService
 
     /**
      * Elimina de 'socios_cuotas' las cuotas fijas marcadas en cuotas_fijas_eliminar y ejecuta
-     * las salvaguardas por membresía/lockers anualizados sin depender del atributo auto_delete.
+     * las salvaguardas por membresía/lockers anualizados.
      */
     public function eliminarCargosAnteriores(int $idSocio, ?string $clave_membresia, ?Anualidad $anualidad = null): void
     {
@@ -623,7 +623,11 @@ class FacturacionService
 
             if ($cuotasSobrantes->isNotEmpty()) {
                 $idsSobrantes = $cuotasSobrantes->pluck('id')->all();
-                SocioCuota::whereIn('id', $idsSobrantes)->delete();
+                app(CuotaService::class)->darDeBajaCuotasEnCascada(
+                    $cuotasSobrantes->load('cuota'),
+                    "[Cascada automática - salvaguarda facturación anualidad] Eliminación de cuota mensual de membresía {$clave_membresia}",
+                    liberarLocker: false
+                );
 
                 Log::channel('sistemas')->warning(
                     'Salvaguarda de anualidad activada (FacturacionService::eliminarCargosAnteriores): eliminada cuota fija mensual de membresía.',
@@ -775,11 +779,16 @@ class FacturacionService
             }
 
             if ($cuota_nueva) {
-                SocioCuota::create([
+                $socioCuotaCreada = SocioCuota::create([
                     'id_socio'  => $idSocio,
                     'id_cuota'  => $cuota_nueva->id,
                     'id_locker' => $esLocker ? $detalle->id_locker : null,
                 ]);
+
+                app(CuotaService::class)->registrarAuditoriaAsignacionCascada(
+                    $socioCuotaCreada,
+                    "[Cascada automática - vencimiento de anualidad #{$anualidad_fin->id}] Conversión a cuota mensual: {$cuota_nueva->descripcion}"
+                );
             }
         }
 

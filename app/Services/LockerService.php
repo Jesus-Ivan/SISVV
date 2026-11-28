@@ -8,7 +8,6 @@ use App\Models\HistorialAsignacionLocker;
 use App\Models\IntegrantesSocio;
 use App\Models\Locker;
 use App\Models\MovimientoAuditoria;
-use App\Models\MovimientoLocker;
 use App\Models\Socio;
 use App\Models\SocioCuota;
 use Exception;
@@ -91,18 +90,7 @@ class LockerService
                 'fecha_fin'     => null,
             ]);
 
-            // 4. Registrar movimiento operativo de locker
-            MovimientoLocker::create([
-                'id_locker'        => $locker->id_locker,
-                'id_socio'         => $idSocio,
-                'nombre'           => $nombreMiembro,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[0],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada,
-            ]);
-
-            // 5. Registrar en bitácora global de auditoría
+            // 4. Registrar en bitácora global de auditoría
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_ASIGNACION_LOCKER,
                 entidadTipo: 'Locker',
@@ -111,16 +99,22 @@ class LockerService
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $usuarioSanitizado,
                 datosAnteriores: [
+                    'id_locker'            => $locker->id_locker,
+                    'numero'               => $locker->numero,
+                    'seccion'              => $locker->seccion,
                     'estado_actual'        => $estadoAnterior,
                     'id_socio_actual'      => null,
                     'id_integrante_actual' => null,
+                    'nombre_asignado'      => null,
                 ],
                 datosNuevos: [
-                    'estado_actual'        => $locker->estado_actual,
-                    'seccion'              => $locker->seccion,
+                    'id_locker'            => $locker->id_locker,
                     'numero'               => $locker->numero,
+                    'seccion'              => $locker->seccion,
+                    'estado_actual'        => $locker->estado_actual,
                     'id_socio_actual'      => $idSocio,
                     'id_integrante_actual' => $idIntegrante,
+                    'nombre_asignado'      => $nombreMiembro,
                 ],
                 descripcion: $obsSanitizada ?? "Asignación de locker #{$locker->numero} ({$locker->seccion}) a {$nombreMiembro}"
             );
@@ -165,16 +159,7 @@ class LockerService
                 'fecha_fin'     => null,
             ]);
 
-            // 3. Registrar movimiento operativo de locker
-            MovimientoLocker::create([
-                'id_locker'        => $locker->id_locker,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[0],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada,
-            ]);
-
-            // 4. Registrar en bitácora global de auditoría
+            // 3. Registrar en bitácora global de auditoría
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_ASIGNACION_LOCKER,
                 entidadTipo: 'Locker',
@@ -182,12 +167,19 @@ class LockerService
                 idSocio: null,
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $usuarioSanitizado,
-                datosAnteriores: ['estado_actual' => $estadoAnterior],
-                datosNuevos: [
-                    'estado_actual' => $locker->estado_actual,
-                    'seccion'       => $locker->seccion,
+                datosAnteriores: [
+                    'id_locker'     => $locker->id_locker,
                     'numero'        => $locker->numero,
-                    'excepcional'   => true,
+                    'seccion'       => $locker->seccion,
+                    'estado_actual' => $estadoAnterior,
+                ],
+                datosNuevos: [
+                    'id_locker'       => $locker->id_locker,
+                    'numero'          => $locker->numero,
+                    'seccion'         => $locker->seccion,
+                    'estado_actual'   => $locker->estado_actual,
+                    'excepcional'     => true,
+                    'nombre_asignado' => null,
                 ],
                 descripcion: $obsSanitizada ?? "Asignación excepcional de locker #{$locker->numero} ({$locker->seccion})"
             );
@@ -258,16 +250,6 @@ class LockerService
 
             $nombreTitular = $this->resolverNombreTitular($historialAsignacionOrigen, $idSocio, $idIntegrante);
 
-            MovimientoLocker::create([
-                'id_locker'        => $idLockerOrigen,
-                'id_socio'         => $idSocio,
-                'nombre'           => $nombreTitular,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[3],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada ?? "Transferencia al locker #{$lockerDestino->numero} ({$lockerDestino->seccion}).",
-            ]);
-
             // ==========================================
             // B. PROCESAR ALTA EN LOCKER DESTINO
             // ==========================================
@@ -295,16 +277,6 @@ class LockerService
                 ]);
             }
 
-            MovimientoLocker::create([
-                'id_locker'        => $idLockerDestino,
-                'id_socio'         => $idSocio,
-                'nombre'           => $nombreTitular,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[2],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada ?? "Transferencia desde el locker #{$lockerOrigen->numero} ({$lockerOrigen->seccion}).",
-            ]);
-
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_TRANSFERENCIA_LOCKER,
                 entidadTipo: 'Locker',
@@ -313,14 +285,20 @@ class LockerService
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $usuarioSanitizado,
                 datosAnteriores: [
-                    'id_locker' => $idLockerOrigen,
-                    'seccion'   => $lockerOrigen->seccion,
-                    'numero'    => $lockerOrigen->numero,
+                    'id_locker'            => $idLockerOrigen,
+                    'numero'               => $lockerOrigen->numero,
+                    'seccion'              => $lockerOrigen->seccion,
+                    'id_socio_actual'      => $idSocio,
+                    'id_integrante_actual' => $idIntegrante,
+                    'nombre_asignado'      => $nombreTitular,
                 ],
                 datosNuevos: [
-                    'id_locker' => $idLockerDestino,
-                    'seccion'   => $lockerDestino->seccion,
-                    'numero'    => $lockerDestino->numero,
+                    'id_locker'            => $idLockerDestino,
+                    'numero'               => $lockerDestino->numero,
+                    'seccion'              => $lockerDestino->seccion,
+                    'id_socio_actual'      => $idSocio,
+                    'id_integrante_actual' => $idIntegrante,
+                    'nombre_asignado'      => $nombreTitular,
                 ],
                 descripcion: $obsSanitizada ?? "Transferencia de locker #{$lockerOrigen->numero} ({$lockerOrigen->seccion}) a #{$lockerDestino->numero} ({$lockerDestino->seccion})"
             );
@@ -338,9 +316,10 @@ class LockerService
     public function bajaLocker(
         int $idLocker,
         string $usuario,
-        ?string $observaciones = null
+        ?string $observaciones = null,
+        bool $auditarBajaCuota = true
     ): Locker {
-        return DB::transaction(function () use ($idLocker, $usuario, $observaciones) {
+        return DB::transaction(function () use ($idLocker, $usuario, $observaciones, $auditarBajaCuota) {
             $usuarioSanitizado = $this->sanitizarUsuario($usuario);
             $obsSanitizada = $this->sanitizarObservaciones($observaciones);
 
@@ -380,25 +359,30 @@ class LockerService
 
             $nombreTitular = $this->resolverNombreTitular($historialAsignacion, $idSocio, $idIntegrantePrevio);
 
-            // 3. Desactivar/eliminar cuota recurrente vinculada
+            // 3. Desactivar/eliminar cuota recurrente vinculada (auditando en cascada salvo cuando viene de CuotaService)
             if ($idSocio) {
-                SocioCuota::where('id_socio', $idSocio)
+                $cuotasVinculadas = SocioCuota::with('cuota')
+                    ->where('id_socio', $idSocio)
                     ->where('id_locker', $idLocker)
-                    ->delete();
+                    ->get();
+
+                if ($auditarBajaCuota && $cuotasVinculadas->isNotEmpty()) {
+                    $motivoCuota = $obsSanitizada
+                        ? "[Cascada automática - baja de locker #{$locker->numero} ({$locker->seccion})] Motivo origen: {$obsSanitizada}"
+                        : "[Cascada automática - baja de locker #{$locker->numero} ({$locker->seccion})] Baja de cuota vinculada al casillero";
+
+                    app(CuotaService::class)->darDeBajaCuotasEnCascada(
+                        $cuotasVinculadas,
+                        $motivoCuota,
+                        $usuarioSanitizado,
+                        liberarLocker: false
+                    );
+                } elseif ($cuotasVinculadas->isNotEmpty()) {
+                    SocioCuota::whereIn('id', $cuotasVinculadas->pluck('id')->all())->delete();
+                }
             }
 
-            // 4. Registrar movimiento operativo de locker
-            MovimientoLocker::create([
-                'id_locker'        => $idLocker,
-                'id_socio'         => $idSocio,
-                'nombre'           => $nombreTitular,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[1],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada ?? 'Baja de locker efectuada',
-            ]);
-
-            // 5. Registrar en bitácora global de auditoría
+            // 4. Registrar en bitácora global de auditoría
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_LOCKER,
                 entidadTipo: 'Locker',
@@ -407,16 +391,22 @@ class LockerService
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $usuarioSanitizado,
                 datosAnteriores: [
+                    'id_locker'            => $idLocker,
+                    'numero'               => $locker->numero,
+                    'seccion'              => $locker->seccion,
                     'estado_actual'        => $estadoAnterior,
                     'id_socio_actual'      => $idSocio,
                     'id_integrante_actual' => $idIntegrantePrevio,
-                    'seccion'              => $locker->seccion,
-                    'numero'               => $locker->numero,
+                    'nombre_asignado'      => $nombreTitular,
                 ],
                 datosNuevos: [
+                    'id_locker'            => $idLocker,
+                    'numero'               => $locker->numero,
+                    'seccion'              => $locker->seccion,
                     'estado_actual'        => $locker->estado_actual,
                     'id_socio_actual'      => null,
                     'id_integrante_actual' => null,
+                    'nombre_asignado'      => null,
                 ],
                 descripcion: $obsSanitizada ?? "Baja de locker #{$locker->numero} ({$locker->seccion})"
             );
@@ -450,15 +440,6 @@ class LockerService
                 'observaciones' => $obsSanitizada,
             ]);
 
-            MovimientoLocker::create([
-                'id_locker'        => $idLocker,
-                'id_socio'         => null,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[4],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada,
-            ]);
-
             $this->auditoriaService->registrarMovimiento(
                 tipoMovimiento: MovimientoAuditoria::TIPO_MANTENIMIENTO_LOCKER,
                 entidadTipo: 'Locker',
@@ -466,11 +447,17 @@ class LockerService
                 idSocio: null,
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $usuarioSanitizado,
-                datosAnteriores: ['estado_actual' => $estadoAnterior],
-                datosNuevos: [
-                    'estado_actual' => $locker->estado_actual,
-                    'seccion'       => $locker->seccion,
+                datosAnteriores: [
+                    'id_locker'     => $idLocker,
                     'numero'        => $locker->numero,
+                    'seccion'       => $locker->seccion,
+                    'estado_actual' => $estadoAnterior,
+                ],
+                datosNuevos: [
+                    'id_locker'     => $idLocker,
+                    'numero'        => $locker->numero,
+                    'seccion'       => $locker->seccion,
+                    'estado_actual' => $locker->estado_actual,
                 ],
                 descripcion: $obsSanitizada
             );
@@ -501,27 +488,24 @@ class LockerService
                 'observaciones' => null,
             ]);
 
-            MovimientoLocker::create([
-                'id_locker'        => $idLocker,
-                'id_socio'         => null,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[5],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsSanitizada,
-            ]);
-
             $this->auditoriaService->registrarMovimiento(
-                tipoMovimiento: MovimientoAuditoria::TIPO_MANTENIMIENTO_LOCKER,
+                tipoMovimiento: MovimientoAuditoria::TIPO_SALIDA_MANTENIMIENTO_LOCKER,
                 entidadTipo: 'Locker',
                 entidadId: $idLocker,
                 idSocio: null,
                 idUsuario: auth()->id() ?? null,
                 usuarioNombre: $usuarioSanitizado,
-                datosAnteriores: ['estado_actual' => $estadoAnterior],
-                datosNuevos: [
-                    'estado_actual' => $locker->estado_actual,
-                    'seccion'       => $locker->seccion,
+                datosAnteriores: [
+                    'id_locker'     => $idLocker,
                     'numero'        => $locker->numero,
+                    'seccion'       => $locker->seccion,
+                    'estado_actual' => $estadoAnterior,
+                ],
+                datosNuevos: [
+                    'id_locker'     => $idLocker,
+                    'numero'        => $locker->numero,
+                    'seccion'       => $locker->seccion,
+                    'estado_actual' => $locker->estado_actual,
                 ],
                 descripcion: $obsSanitizada ?? "Salida de mantenimiento del locker #{$locker->numero} ({$locker->seccion})"
             );
@@ -581,16 +565,6 @@ class LockerService
             $nombreAnterior = $this->resolverNombreTitular($historialAsignacionOrigen, $idSocio, $idIntegrantePrevio);
             $obsHistorial = $historialAsignacionOrigen?->observaciones ?? $obsLimpia;
 
-            MovimientoLocker::create([
-                'id_locker'        => $idLocker,
-                'id_socio'         => $idSocio,
-                'nombre'           => $nombreAnterior,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[1],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsLimpia,
-            ]);
-
             // 3. Registrar nueva asignación a nombre del socio titular
             HistorialAsignacionLocker::create([
                 'id_locker'     => $idLocker,
@@ -601,18 +575,9 @@ class LockerService
                 'fecha_fin'     => null,
             ]);
 
-            MovimientoLocker::create([
-                'id_locker'        => $idLocker,
-                'id_socio'         => $idSocio,
-                'nombre'           => $nombreSocio,
-                'tipo_movimiento'  => LockersConstants::ENUM_MOVIMIENTOS_LOCKER[0],
-                'fecha_movimiento' => now(),
-                'usuario_sistema'  => $usuarioSanitizado,
-                'observaciones'    => $obsLimpia,
-            ]);
-
+            // 4. Registrar en bitácora global de auditoría
             $this->auditoriaService->registrarMovimiento(
-                tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_LOCKER,
+                tipoMovimiento: MovimientoAuditoria::TIPO_REMOCION_INTEGRANTE_LOCKER,
                 entidadTipo: 'Locker',
                 entidadId: $idLocker,
                 idSocio: $idSocio,
@@ -620,12 +585,16 @@ class LockerService
                 usuarioNombre: $usuarioSanitizado,
                 datosAnteriores: [
                     'id_locker'            => $idLocker,
+                    'numero'               => $locker->numero,
+                    'seccion'              => $locker->seccion,
                     'id_socio_actual'      => $idSocio,
                     'id_integrante_actual' => $idIntegrantePrevio,
                     'nombre_asignado'      => $nombreAnterior,
                 ],
                 datosNuevos: [
                     'id_locker'            => $idLocker,
+                    'numero'               => $locker->numero,
+                    'seccion'              => $locker->seccion,
                     'id_socio_actual'      => $idSocio,
                     'id_integrante_actual' => null,
                     'nombre_asignado'      => $nombreSocio,
@@ -640,7 +609,7 @@ class LockerService
     protected function sanitizarUsuario(string $usuario): string
     {
         $limpio = trim($usuario);
-        return mb_substr($limpio !== '' ? $limpio : 'Sistema', 0, 50);
+        return mb_substr($limpio !== '' ? $limpio : 'Sistema', 0, 255);
     }
 
     protected function sanitizarObservaciones(?string $observaciones): ?string

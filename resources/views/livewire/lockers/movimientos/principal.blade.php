@@ -3,7 +3,7 @@
     <form class="flex gap-3" wire:submit='$refresh'>
         {{-- Barra de busqueda --}}
         <div class="w-96 ms-2">
-            <label for="default-search"
+            <label for="search-mov"
                 class="mb-2 text-sm font-medium text-gray-900 sr-only dark:text-white">Search</label>
             <div class="relative">
                 <div class="absolute inset-y-0 start-0 flex items-center ps-3 pointer-events-none">
@@ -15,7 +15,7 @@
                 </div>
                 <input wire:model="search" type="text" id="search-mov"
                     class="w-full p-2.5 ps-10 text-sm text-gray-900 border border-gray-300 rounded-lg bg-gray-50 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                    placeholder="No.socio, nombre, observaciones" />
+                    placeholder="No. socio, nombre, # locker, observaciones" />
             </div>
         </div>
         {{-- fecha --}}
@@ -39,52 +39,85 @@
         <table class="w-full text-sm text-left rtl:text-right text-gray-500 dark:text-gray-400">
             <thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-400">
                 <tr>
-                    <th scope="col" class="px-6 py-3">
+                    <th scope="col" class="px-3 py-2.5">
                         # Locker
                     </th>
-                    <th scope="col" class="px-6 py-3">
+                    <th scope="col" class="px-3 py-2.5">
                         #Socio
                     </th>
-                    <th scope="col" class="px-6 py-3">
+                    <th scope="col" class="px-3 py-2.5">
                         Nombre/Integrante
                     </th>
-                    <th scope="col" class="px-6 py-3">
+                    <th scope="col" class="px-3 py-2.5">
                         Movimiento
                     </th>
-                    <th scope="col" class="px-6 py-3">
+                    <th scope="col" class="px-3 py-2.5">
+                        Usuario
+                    </th>
+                    <th scope="col" class="px-3 py-2.5">
                         Observaciones
                     </th>
-                    <th scope="col" class="px-6 py-3">
+                    <th scope="col" class="px-3 py-2.5">
                         Fecha
                     </th>
                 </tr>
             </thead>
             <tbody>
-                @foreach ($this->movimientos as $i => $mov)
-                    <tr wire:key='{{ $i }}'
+                @forelse ($this->movimientos as $mov)
+                    @php
+                        $badge = $this->etiquetaMovimiento($mov->tipo_movimiento);
+                        $locker = $this->datosLocker($mov);
+                    @endphp
+                    <tr wire:key='mov-{{ $mov->id }}'
                         class="odd:bg-white odd:dark:bg-gray-900 even:bg-gray-50 even:dark:bg-gray-800 border-b dark:border-gray-700 border-gray-200">
                         <th scope="row"
-                            class="px-6 py-4 font-medium text-gray-900 whitespace-nowrap dark:text-white">
-                            {{ $mov->locker->numero }} - 
-                            {{ $mov->locker->seccion }}
+                            class="px-3 py-2.5 font-medium text-gray-900 whitespace-nowrap dark:text-white">
+                            <div>{{ $locker['numero'] }}</div>
+                            @if ($locker['seccion'] !== '')
+                                <div class="text-xs font-normal text-gray-500 dark:text-gray-400">
+                                    {{ $locker['seccion'] }}
+                                </div>
+                            @endif
                         </th>
-                        <td class="px-6 py-4">
-                            {{ $mov->id_socio }}
+                        <td class="px-3 py-2.5 whitespace-nowrap">
+                            {{ $mov->id_socio ?? '—' }}
                         </td>
-                        <td class="px-6 py-4">
-                            {{ $mov->nombre }}
+                        <td class="px-3 py-2.5">
+                            {{ $this->formatearTitular($mov) }}
                         </td>
-                        <td class="px-6 py-4">
-                            {{ $mov->tipo_movimiento }}
+                        <td class="px-3 py-2.5 whitespace-nowrap">
+                            <div class="flex flex-col items-start gap-1">
+                                <span class="text-xs font-medium px-2 py-0.5 rounded {{ $badge['class'] }}">
+                                    {{ $badge['label'] }}
+                                </span>
+                                @if ($mov->esProgramado())
+                                    <span
+                                        class="text-xs font-medium px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-300">
+                                        PROGRAMADO
+                                    </span>
+                                @endif
+                            </div>
                         </td>
-                        <td class="px-6 py-4">
-                            {{ $mov->observaciones }}
+                        <td class="px-3 py-2.5">
+                            {{ $mov->usuario_nombre }}
                         </td>
-                        <td class="px-6 py-4">
-                            {{ $mov->fecha_movimiento }}
+                        <td class="px-3 py-2.5 max-w-xs break-words">
+                            {{ $mov->descripcion }}
+                        </td>
+                        <td class="px-3 py-2.5 whitespace-nowrap">
+                            <div>{{ $mov->created_at?->format('Y-m-d') }}</div>
+                            <div class="text-xs text-gray-500 dark:text-gray-400">
+                                {{ $mov->created_at?->format('H:i:s') }}
+                            </div>
                         </td>
                     </tr>
-                @endforeach
+                @empty
+                    <tr>
+                        <td colspan="7" class="px-3 py-6 text-center text-gray-500 dark:text-gray-400">
+                            No se encontraron movimientos de lockers para los filtros seleccionados.
+                        </td>
+                    </tr>
+                @endforelse
             </tbody>
         </table>
     </div>

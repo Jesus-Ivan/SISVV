@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Services\AuditoriaService;
+use App\Services\CuotaService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -90,7 +91,11 @@ class Anualidad extends Model
                 $detalle->id_locker = $sc->id_locker;
                 $detalle->save();
                 $lockersYaAsignados[] = $sc->id_locker;
-                $sc->delete();
+                app(CuotaService::class)->darDeBajaCuotaFija(
+                    $sc,
+                    "[Cascada automática - vinculación de locker a anualidad #{$this->id}] Cuota mensual reemplazada por detalle anual",
+                    liberarLocker: false
+                );
 
                 Log::channel('sistemas')->info(
                     'Locker mensual vinculado a detalle de anualidad antes de depurar cuotas fijas.',
@@ -112,23 +117,39 @@ class Anualidad extends Model
      */
     public function eliminarCuotasFijasYSalvaguarda(string $origen = 'Anualidad::activar'): void
     {
-        // 1. Regla principal: eliminar los IDs explícitamente marcados en cuotas_fijas_eliminar
+        $cuotaService = app(CuotaService::class);
+
+        // 1. Regla principal: eliminar y auditar los IDs explícitamente marcados en cuotas_fijas_eliminar
         $idsEliminar = array_values(array_filter((array) ($this->cuotas_fijas_eliminar ?? [])));
         if (!empty($idsEliminar)) {
-            SocioCuota::where('id_socio', $this->id_socio)
+            $cuotasMarcadas = SocioCuota::with('cuota')
+                ->where('id_socio', $this->id_socio)
                 ->whereIn('id', $idsEliminar)
-                ->delete();
+                ->get();
+
+            if ($cuotasMarcadas->isNotEmpty()) {
+                $cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasMarcadas,
+                    "[Cascada automática - activación de anualidad #{$this->id}] Eliminación de cuota fija anualizada",
+                    liberarLocker: false
+                );
+            }
         }
 
         // 2. Salvaguarda contra doble cobro: membresía anualizada cuya cuota mensual siga en socios_cuotas
         if (!empty($this->clave_mem_f) && $this->incluyeMembresiaEnDetalles()) {
-            $cuotasMembresiaSobrantes = SocioCuota::where('id_socio', $this->id_socio)
+            $cuotasMembresiaSobrantes = SocioCuota::with('cuota')
+                ->where('id_socio', $this->id_socio)
                 ->whereHas('cuota', fn($q) => $q->where('clave_membresia', $this->clave_mem_f))
                 ->get();
 
             if ($cuotasMembresiaSobrantes->isNotEmpty()) {
                 $idsSobrantes = $cuotasMembresiaSobrantes->pluck('id')->all();
-                SocioCuota::whereIn('id', $idsSobrantes)->delete();
+                $cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasMembresiaSobrantes,
+                    "[Cascada automática - salvaguarda anualidad #{$this->id}] Eliminación de cuota mensual de membresía {$this->clave_mem_f}",
+                    liberarLocker: false
+                );
 
                 Log::channel('sistemas')->warning(
                     "Salvaguarda de anualidad activada ({$origen}): eliminada cuota fija mensual de membresía no incluida en cuotas_fijas_eliminar.",
@@ -152,13 +173,18 @@ class Anualidad extends Model
             ->all();
 
         if (!empty($lockersAnualidad)) {
-            $cuotasLockerSobrantes = SocioCuota::where('id_socio', $this->id_socio)
+            $cuotasLockerSobrantes = SocioCuota::with('cuota')
+                ->where('id_socio', $this->id_socio)
                 ->whereIn('id_locker', $lockersAnualidad)
                 ->get();
 
             if ($cuotasLockerSobrantes->isNotEmpty()) {
                 $idsSobrantes = $cuotasLockerSobrantes->pluck('id')->all();
-                SocioCuota::whereIn('id', $idsSobrantes)->delete();
+                $cuotaService->darDeBajaCuotasEnCascada(
+                    $cuotasLockerSobrantes,
+                    "[Cascada automática - salvaguarda anualidad #{$this->id}] Eliminación de cuota mensual de locker anualizado",
+                    liberarLocker: false
+                );
 
                 Log::channel('sistemas')->warning(
                     "Salvaguarda de anualidad activada ({$origen}): eliminada cuota fija mensual de locker(s) ya incluidos en detalles_anualidades.",
@@ -248,20 +274,59 @@ class Anualidad extends Model
         // 4. Eliminar cuotas_fijas_eliminar y aplicar salvaguardas
         $this->eliminarCuotasFijasYSalvaguarda('Anualidad::activar');
 
-        // 5. Cancelar (CAN) las membresías marcadas y eliminar sus cuotas fijas
+        // 5. Cancelar (CAN) las membresías marcadas y eliminar sus cuotas fijas (auditado en cascada)
         $membresiasCanceladas = [];
         if (!empty($this->membresias_cancelar)) {
+            $cuotaService = app(CuotaService::class);
+            $auditoriaService = app(AuditoriaService::class);
+
             foreach ($this->membresias_cancelar as $claveCancelar) {
                 // Nunca cancelar la membresía que entra en la anualidad
                 if ($claveCancelar === $this->clave_mem_f) {
                     continue;
                 }
+
+                $mbCancelar = SocioMembresia::where('id_socio', $this->id_socio)
+                    ->where('clave_membresia', $claveCancelar)
+                    ->first();
+
+                $estadoPrevioCancelar = $mbCancelar?->estado;
+
                 SocioMembresia::where('id_socio', $this->id_socio)
                     ->where('clave_membresia', $claveCancelar)
                     ->update(['estado' => 'CAN']);
-                SocioCuota::where('id_socio', $this->id_socio)
+
+                $cuotasCancelar = SocioCuota::with('cuota')
+                    ->where('id_socio', $this->id_socio)
                     ->whereHas('cuota', fn($q) => $q->where('clave_membresia', $claveCancelar))
-                    ->delete();
+                    ->get();
+
+                if ($cuotasCancelar->isNotEmpty()) {
+                    $cuotaService->darDeBajaCuotasEnCascada(
+                        $cuotasCancelar,
+                        "[Cascada automática - activación de anualidad #{$this->id}] Eliminación de cuota por cancelación de membresía {$claveCancelar}",
+                        liberarLocker: false
+                    );
+                }
+
+                if ($mbCancelar && $estadoPrevioCancelar !== 'CAN') {
+                    $auditoriaService->registrarMovimiento(
+                        tipoMovimiento: MovimientoAuditoria::TIPO_BAJA_MEMBRESIA,
+                        entidadTipo: 'SocioMembresia',
+                        entidadId: $claveCancelar,
+                        idSocio: $this->id_socio,
+                        datosAnteriores: [
+                            'clave_membresia' => $claveCancelar,
+                            'estado'          => $estadoPrevioCancelar,
+                        ],
+                        datosNuevos: [
+                            'clave_membresia' => $claveCancelar,
+                            'estado'          => 'CAN',
+                        ],
+                        descripcion: "[Cascada automática - activación de anualidad #{$this->id}] Cancelación de membresía {$claveCancelar}"
+                    );
+                }
+
                 $membresiasCanceladas[] = $claveCancelar;
             }
         }

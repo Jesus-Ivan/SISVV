@@ -34,10 +34,21 @@ class MovimientoAuditoria extends Model
     public const TIPO_DESACTIVACION_ANUALIDAD     = 'DESACTIVACION_ANUALIDAD';
 
     // Lockers
-    public const TIPO_ASIGNACION_LOCKER           = 'ASIGNACION_LOCKER';
-    public const TIPO_BAJA_LOCKER                 = 'BAJA_LOCKER';
-    public const TIPO_TRANSFERENCIA_LOCKER        = 'TRANSFERENCIA_LOCKER';
-    public const TIPO_MANTENIMIENTO_LOCKER        = 'MANTENIMIENTO_LOCKER';
+    public const TIPO_ASIGNACION_LOCKER            = 'ASIGNACION_LOCKER';
+    public const TIPO_BAJA_LOCKER                  = 'BAJA_LOCKER';
+    public const TIPO_TRANSFERENCIA_LOCKER         = 'TRANSFERENCIA_LOCKER';
+    public const TIPO_MANTENIMIENTO_LOCKER         = 'MANTENIMIENTO_LOCKER';
+    public const TIPO_SALIDA_MANTENIMIENTO_LOCKER  = 'SALIDA_MANTENIMIENTO_LOCKER';
+    public const TIPO_REMOCION_INTEGRANTE_LOCKER   = 'REMOCION_INTEGRANTE_LOCKER';
+
+    public const TIPOS_LOCKER = [
+        self::TIPO_ASIGNACION_LOCKER,
+        self::TIPO_BAJA_LOCKER,
+        self::TIPO_TRANSFERENCIA_LOCKER,
+        self::TIPO_MANTENIMIENTO_LOCKER,
+        self::TIPO_SALIDA_MANTENIMIENTO_LOCKER,
+        self::TIPO_REMOCION_INTEGRANTE_LOCKER,
+    ];
 
     // Integrantes
     public const TIPO_REGISTRO_INTEGRANTE         = 'REGISTRO_INTEGRANTE';
@@ -109,6 +120,8 @@ class MovimientoAuditoria extends Model
         self::TIPO_BAJA_LOCKER,
         self::TIPO_TRANSFERENCIA_LOCKER,
         self::TIPO_MANTENIMIENTO_LOCKER,
+        self::TIPO_SALIDA_MANTENIMIENTO_LOCKER,
+        self::TIPO_REMOCION_INTEGRANTE_LOCKER,
     ];
 
     public const ORIGENES_VALIDOS = [
@@ -184,6 +197,135 @@ class MovimientoAuditoria extends Model
     public static function origenesValidos(): array
     {
         return self::ORIGENES_VALIDOS;
+    }
+
+    /**
+     * Agrupación oficial de tipos de auditoría en 7 categorías para filtros y hojas Excel.
+     * Los títulos cumplen el límite de 31 caracteres y restricciones de PhpSpreadsheet.
+     */
+    public static function categorias(): array
+    {
+        return [
+            'socios_membresias' => [
+                'titulo' => 'Socios y Membresias',
+                'label'  => 'Socios y Membresías',
+                'tipos'  => [
+                    self::TIPO_ALTA_SOCIO,
+                    self::TIPO_BAJA_TEMPORAL_MEMBRESIA,
+                    self::TIPO_BAJA_DEFINITIVA_SOCIO,
+                    self::TIPO_REACTIVACION_SOCIO,
+                    self::TIPO_CAMBIO_TIPO_MEMBRESIA,
+                    self::TIPO_CAMBIO_ESTADO_MEMBRESIA,
+                    self::TIPO_ADQUISICION_MEMBRESIA_EXTRA,
+                    self::TIPO_BAJA_MEMBRESIA,
+                ],
+            ],
+            'integrantes' => [
+                'titulo' => 'Integrantes',
+                'label'  => 'Integrantes',
+                'tipos'  => [
+                    self::TIPO_REGISTRO_INTEGRANTE,
+                    self::TIPO_ELIMINACION_INTEGRANTE,
+                    self::TIPO_REACTIVACION_INTEGRANTE,
+                ],
+            ],
+            'cuotas' => [
+                'titulo' => 'Cuotas',
+                'label'  => 'Cuotas',
+                'tipos'  => [
+                    self::TIPO_ASIGNACION_CUOTA_FIJA,
+                    self::TIPO_CAMBIO_CUOTA_FIJA,
+                    self::TIPO_BAJA_CUOTA_FIJA,
+                    self::TIPO_ACTUALIZACION_CUOTA_CATALOGO,
+                    self::TIPO_ACTUALIZACION_MONTO_CUOTA,
+                ],
+            ],
+            'lockers' => [
+                'titulo' => 'Lockers',
+                'label'  => 'Lockers',
+                'tipos'  => self::TIPOS_LOCKER,
+            ],
+            'anualidades' => [
+                'titulo' => 'Anualidades',
+                'label'  => 'Anualidades',
+                'tipos'  => [
+                    self::TIPO_ACTIVACION_ANUALIDAD,
+                    self::TIPO_DESACTIVACION_ANUALIDAD,
+                ],
+            ],
+            'firmas' => [
+                'titulo' => 'Firmas',
+                'label'  => 'Firmas',
+                'tipos'  => [
+                    self::TIPO_ACTIVACION_FIRMA,
+                    self::TIPO_DESACTIVACION_FIRMA,
+                ],
+            ],
+            'recibos_edo_cuenta' => [
+                'titulo' => 'Recibos y Edo Cuenta',
+                'label'  => 'Recibos y Edo. Cuenta',
+                'tipos'  => [
+                    self::TIPO_CANCELACION_RECIBO,
+                    self::TIPO_ELIMINACION_CARGO_ESTADO_CUENTA,
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * Catálogo legible de departamentos disponibles para filtros de auditoría.
+     */
+    public static function departamentos(): array
+    {
+        return [
+            self::DEPTO_RECEPCION      => 'Recepción (RECEP)',
+            self::DEPTO_SISTEMAS       => 'Sistemas (SIS)',
+            self::DEPTO_ADMINISTRACION => 'Administración (ADM)',
+            self::DEPTO_ALMACEN        => 'Almacén (ALM)',
+            self::DEPTO_LOCKERS        => 'Lockers (LOC)',
+            self::DEPTO_PUNTOS_VENTA   => 'Puntos de Venta (PV)',
+            self::DEPTO_COCINA         => 'Cocina (COC)',
+            self::DEPTO_PORTICO        => 'Pórtico / Acceso (PORT)',
+            self::DEPTO_JOB_AUTOMATICO => 'Job Automático (JOB_AUTOMATICO)',
+        ];
+    }
+
+    /**
+     * Devuelve una etiqueta legible para el tipo de movimiento.
+     */
+    public static function etiquetaTipo(string $tipo): string
+    {
+        return match ($tipo) {
+            self::TIPO_ALTA_SOCIO                      => 'Alta de Socio',
+            self::TIPO_BAJA_TEMPORAL_MEMBRESIA         => 'Baja Temporal de Membresía',
+            self::TIPO_BAJA_DEFINITIVA_SOCIO           => 'Baja Definitiva de Socio',
+            self::TIPO_REACTIVACION_SOCIO              => 'Reactivación de Socio',
+            self::TIPO_CAMBIO_TIPO_MEMBRESIA           => 'Cambio de Tipo de Membresía',
+            self::TIPO_CAMBIO_ESTADO_MEMBRESIA         => 'Cambio de Estado de Membresía',
+            self::TIPO_ADQUISICION_MEMBRESIA_EXTRA     => 'Adquisición de Membresía Extra',
+            self::TIPO_BAJA_MEMBRESIA                  => 'Baja de Membresía',
+            self::TIPO_REGISTRO_INTEGRANTE             => 'Registro de Integrante',
+            self::TIPO_ELIMINACION_INTEGRANTE          => 'Eliminación de Integrante',
+            self::TIPO_REACTIVACION_INTEGRANTE         => 'Reactivación de Integrante',
+            self::TIPO_ASIGNACION_CUOTA_FIJA           => 'Asignación de Cuota Fija',
+            self::TIPO_CAMBIO_CUOTA_FIJA               => 'Cambio de Cuota Fija',
+            self::TIPO_BAJA_CUOTA_FIJA                 => 'Baja de Cuota Fija',
+            self::TIPO_ACTUALIZACION_CUOTA_CATALOGO    => 'Actualización de Cuota (Catálogo)',
+            self::TIPO_ACTUALIZACION_MONTO_CUOTA       => 'Actualización de Monto de Cuota',
+            self::TIPO_ASIGNACION_LOCKER               => 'Asignación de Locker',
+            self::TIPO_BAJA_LOCKER                     => 'Baja de Locker',
+            self::TIPO_TRANSFERENCIA_LOCKER            => 'Transferencia de Locker',
+            self::TIPO_MANTENIMIENTO_LOCKER            => 'Entrada a Mantenimiento Locker',
+            self::TIPO_SALIDA_MANTENIMIENTO_LOCKER     => 'Salida de Mantenimiento Locker',
+            self::TIPO_REMOCION_INTEGRANTE_LOCKER      => 'Remoción de Integrante en Locker',
+            self::TIPO_ACTIVACION_ANUALIDAD            => 'Activación de Anualidad',
+            self::TIPO_DESACTIVACION_ANUALIDAD         => 'Desactivación de Anualidad',
+            self::TIPO_ACTIVACION_FIRMA                => 'Activación de Firma',
+            self::TIPO_DESACTIVACION_FIRMA             => 'Desactivación de Firma',
+            self::TIPO_CANCELACION_RECIBO              => 'Cancelación de Recibo',
+            self::TIPO_ELIMINACION_CARGO_ESTADO_CUENTA => 'Eliminación de Cargo (Edo. Cuenta)',
+            default                                    => $tipo,
+        };
     }
 
     /**

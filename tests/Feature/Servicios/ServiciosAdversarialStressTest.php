@@ -9,7 +9,6 @@ use App\Models\HistorialAsignacionLocker;
 use App\Models\IntegrantesSocio;
 use App\Models\Locker;
 use App\Models\MovimientoAuditoria;
-use App\Models\MovimientoLocker;
 use App\Models\Recibo;
 use App\Models\SaldoFavor;
 use App\Models\Socio;
@@ -93,7 +92,6 @@ class ServiciosAdversarialStressTest extends TestCase
         SocioCuota::create([
             'id_socio' => $socio->id,
             'id_cuota' => $cuota->id,
-            'auto_delete' => true,
         ]);
 
         // Primera llamada

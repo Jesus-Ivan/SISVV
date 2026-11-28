@@ -443,9 +443,45 @@ class Nueva extends Component
                 //transaccion. Si la anualidad falla mas abajo, este borrado se revierte solo
                 //(no se pierden los conceptos cuando no se llego a hacer el cargo de la anualidad).
                 if (count($this->estadoCuentaEliminar) > 0) {
-                    EstadoCuenta::where('id_socio', $this->socio['id'])
+                    $cargosEliminar = EstadoCuenta::where('id_socio', $this->socio['id'])
                         ->whereIn('id', $this->estadoCuentaEliminar)
-                        ->delete();
+                        ->get();
+
+                    $reciboService = app(\App\Services\ReciboService::class);
+                    $auditoriaService = app(\App\Services\AuditoriaService::class);
+
+                    foreach ($cargosEliminar as $cargo) {
+                        $motivoCargo = "[Cascada automática - registro de anualidad] Eliminación de cargo previo: {$cargo->concepto}";
+
+                        if ((float) $cargo->abono <= 0) {
+                            $reciboService->eliminarCargoEstadoCuenta($cargo, $motivoCargo);
+                        } else {
+                            $datosAnteriores = [
+                                'id'       => $cargo->id,
+                                'id_socio' => $cargo->id_socio,
+                                'concepto' => $cargo->concepto,
+                                'fecha'    => $cargo->fecha,
+                                'cargo'    => (float) $cargo->cargo,
+                                'abono'    => (float) $cargo->abono,
+                                'saldo'    => (float) $cargo->saldo,
+                                'id_cuota' => $cargo->id_cuota,
+                            ];
+                            $idCargo = $cargo->id;
+                            $idSocioCargo = $cargo->id_socio;
+                            $cargo->delete();
+
+                            $auditoriaService->registrarMovimiento(
+                                tipoMovimiento: \App\Models\MovimientoAuditoria::TIPO_ELIMINACION_CARGO_ESTADO_CUENTA,
+                                entidadTipo: 'EstadoCuenta',
+                                entidadId: $idCargo,
+                                idSocio: $idSocioCargo,
+                                idUsuario: auth()->id() ?? null,
+                                datosAnteriores: $datosAnteriores,
+                                datosNuevos: null,
+                                descripcion: $motivoCargo
+                            );
+                        }
+                    }
                 }
                 //Insertamos la informacion de la anualidad
                 $anualidad = Anualidad::create([

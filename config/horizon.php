@@ -226,11 +226,32 @@ return [
                 'tries' => 3,
                 'timeout' => 60,
             ],
+            'supervisor-sistemas' => [
+                'connection' => 'redis',
+                'queue' => ['sistemas'],
+                'balance' => 'simple',
+                'minProcesses' => 1,
+                'maxProcesses' => 1,
+                'memory' => 512,
+                'timeout' => 900, // 15 minutos de margen para facturación masiva
+                'tries' => 1,
+                'nice' => 0,
+            ],
         ],
 
         'local' => [
             'supervisor-1' => [
                 'maxProcesses' => 3,
+            ],
+            'supervisor-sistemas' => [
+                'connection' => 'redis',
+                'queue' => ['sistemas'],
+                'balance' => 'simple',
+                'minProcesses' => 1,
+                'maxProcesses' => 1,
+                'memory' => 512,
+                'timeout' => 900,
+                'tries' => 1,
             ],
         ],
     ],

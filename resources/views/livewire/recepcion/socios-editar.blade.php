@@ -79,7 +79,7 @@
                         <input type="text" id="apellido_p" wire:model="form.apellido_p"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                             required />
-                        @error('formSocio.apellido_p')
+                        @error('form.apellido_p')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -91,7 +91,7 @@
                         <input type="text" id="apellido_m" wire:model="form.apellido_m"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                             required />
-                        @error('formSocio.apellido_m')
+                        @error('form.apellido_m')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -103,7 +103,7 @@
                     <input type="text" id="nombre" wire:model="form.nombre"
                         class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                         required />
-                    @error('formSocio.nombre')
+                    @error('form.nombre')
                         <x-input-error messages="{{ $message }}" />
                     @enderror
                 </div>
@@ -183,7 +183,7 @@
                             class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">Telefono 1</label>
                         <input type="number" id="tel-1" wire:model="form.tel_1"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500" />
-                        @error('formSocio.tel_1')
+                        @error('form.tel_1')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -202,7 +202,7 @@
                         <input type="email" id="correo" wire:model="form.correo1"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                             placeholder="someone@example.com" />
-                        @error('formSocio.correo1')
+                        @error('form.correo1')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -306,7 +306,7 @@
                             wire:model="form.apellido_p_integrante"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                             required />
-                        @error('formSocio.apellido_p_integrante')
+                        @error('form.apellido_p_integrante')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -319,7 +319,7 @@
                             wire:model="form.apellido_m_integrante"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                             required />
-                        @error('formSocio.apellido_m_integrante')
+                        @error('form.apellido_m_integrante')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -330,7 +330,7 @@
                         <input {{ !$permisos ? 'tabindex=-1' : '' }} wire:model='form.nombre_integrante'
                             type="text" id="nombre-miembro"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500" />
-                        @error('formSocio.nombre_integrante')
+                        @error('form.nombre_integrante')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -344,7 +344,7 @@
                             id="fecha-nac"
                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                             placeholder="Soltero(a)" />
-                        @error('formSocio.fecha_nac')
+                        @error('form.fecha_nac')
                             <x-input-error messages="{{ $message }}" />
                         @enderror
                     </div>
@@ -360,7 +360,7 @@
                                     <option value="{{ $item->parentesco }}">{{ $item->parentesco }}</option>
                                 @endforeach
                             </select>
-                            @error('formSocio.parentesco')
+                            @error('form.parentesco')
                                 <x-input-error messages="{{ $message }}" />
                             @enderror
                         </div>

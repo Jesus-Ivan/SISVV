@@ -16,14 +16,30 @@ class PuntosPermisos
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $result = UserPermisos::where('id_user', auth()->user()->id)
+        $userId = auth()->user()->id;
+
+        $permisoPv = UserPermisos::where('id_user', $userId)
             ->where('clave_departamento', 'PV')
-            ->where('clave_punto_venta', $request->route('codigopv'))
             ->first();
-        if (! $result) {
-            return redirect()->route('home')->with('error_permisos','No tienes permisos para el punto de venta');;
+
+        $permisoSis = UserPermisos::where('id_user', $userId)
+            ->where('clave_departamento', 'SIS')
+            ->first();
+
+        if (! $permisoPv && ! $permisoSis) {
+            return redirect()->route('home')->with('error_permisos', 'No tienes permisos para el departamento de Punto de Venta.');
         }
-        $request->merge(['permisos_pv' => $result]);
+
+        // Si es superadmin SIS sin permiso PV explícito, operar con rol Cajero (CAJ)
+        if (! $permisoPv && $permisoSis) {
+            $permisoPv = new UserPermisos([
+                'id_user' => $userId,
+                'clave_departamento' => 'PV',
+                'clave_rol' => 'CAJ',
+            ]);
+        }
+
+        $request->merge(['permisos_pv' => $permisoPv]);
         return $next($request);
     }
 }

@@ -99,6 +99,18 @@ class AlmacenConstants
     ];
 
     /**
+     * Retorna la columna de stock correspondiente al punto de venta.
+     * Si no se encuentra en el mapa fijo, retorna dinamicamente 'stock_' . strtolower($codigopv).
+     */
+    public static function getStockColumna(?string $codigopv): string
+    {
+        if (empty($codigopv)) {
+            return 'stock_bar';
+        }
+        return self::PUNTOS_STOCK[$codigopv] ?? ('stock_' . strtolower($codigopv));
+    }
+
+    /**
      * Array asociativo que contiene la clave-valor de los metodos de pago validos para las entradas de almacen
      */
     public const METODOS_PAGO = [

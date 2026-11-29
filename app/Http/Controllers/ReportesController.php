@@ -612,9 +612,7 @@ class ReportesController extends Controller
             $ventas = Venta::withWhereHas('detallesCaja', function ($query) use ($cajas) {
                 $query->whereIn('corte_caja', array_column($cajas, 'corte'));
             })
-                ->with(['detallesProductos' => fn ($query) => $query
-                    ->withTrashed()
-                    ->orderBy('id')])
+                ->with('caja.users')
                 ->get();
 
             //GENERAMOS EL REPORTE EN EXCEL

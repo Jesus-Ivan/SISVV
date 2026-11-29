@@ -8,10 +8,12 @@ use App\Models\Caja as ModelsCaja;
 use App\Models\CambioTurno;
 use App\Models\Insumo;
 use App\Models\MovimientosAlmacen;
+use App\Models\PuntoVenta;
 use App\Models\Venta;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Validate;
@@ -30,6 +32,16 @@ class Caja extends Component
     #[Validate('required|numeric| min:1')]
     public $cambio;
 
+    public function mount($codigopv = null)
+    {
+        if ($codigopv) {
+            $this->codigopv = $codigopv;
+            $this->puntoSeleccionado = $codigopv;
+        } elseif ($this->codigopv) {
+            $this->puntoSeleccionado = $this->codigopv;
+        }
+    }
+
     #[Computed]
     public function usuario()
     {
@@ -39,15 +51,65 @@ class Caja extends Component
     #[Computed]
     public function puntos()
     {
+        $userId = auth()->user()->id;
+        $esRecep = ($this->codigopv === 'REC');
+
+        if ($esRecep) {
+            $tieneAccesoRecep = DB::table('users_permisos')
+                ->where('id_user', $userId)
+                ->where(function ($q) {
+                    $q->where('clave_departamento', 'RECEP')
+                      ->orWhere('clave_departamento', 'SIS');
+                })
+                ->exists();
+
+            if (! $tieneAccesoRecep) {
+                return collect();
+            }
+
+            $query = PuntoVenta::query()
+                ->where(function ($q) {
+                    $q->where('clave', 'REC')
+                      ->orWhere('nombre', 'like', '%RECEP%');
+                });
+
+            if (Schema::hasColumn('puntos_venta', 'activo')) {
+                $query->where('activo', true);
+            }
+
+            return $query->get();
+        }
+
         /**
-         * Obtenemos todos los puntos de venta permitidos para el usuario autenticado
-         * Si tiene el rol de cajero
+         * Flujo de Punto de Venta general:
+         * Obtenemos todos los puntos de venta activos (excluyendo Recepción)
+         * si el usuario tiene permiso del departamento PV con rol Cajero (CAJ)
+         * o permiso superadmin de Sistemas (SIS).
          */
-        return DB::table('users_permisos')
-            ->join('puntos_venta', 'users_permisos.clave_punto_venta', '=', 'puntos_venta.clave')
-            ->where('users_permisos.id_user', auth()->user()->id)
-            ->where('users_permisos.clave_rol', 'CAJ')
-            ->get();
+        $tieneAccesoCaja = DB::table('users_permisos')
+            ->where('id_user', $userId)
+            ->where(function ($q) {
+                $q->where(function ($sub) {
+                    $sub->where('clave_departamento', 'PV')
+                        ->where('clave_rol', 'CAJ');
+                })->orWhere('clave_departamento', 'SIS');
+            })
+            ->exists();
+
+        if (! $tieneAccesoCaja) {
+            return collect();
+        }
+
+        $query = PuntoVenta::query()
+            ->where('clave', '!=', 'REC')
+            ->where('nombre', 'not like', '%RECEP%')
+            ->orderBy('nombre', 'asc');
+
+        if (Schema::hasColumn('puntos_venta', 'activo')) {
+            $query->where('activo', true);
+        }
+
+        return $query->get();
     }
 
     #[Computed]
@@ -96,7 +158,12 @@ class Caja extends Component
                     $this->retomarVentas($caja);
                 }, 2);
                 session()->flash('success', 'Caja abierta correctamente');
-                $this->reset();
+                $this->reset(['cambio']);
+                if ($this->codigopv) {
+                    $this->puntoSeleccionado = $this->codigopv;
+                } else {
+                    $this->reset(['puntoSeleccionado']);
+                }
             } else {
                 session()->flash('fail', 'Ya hay una caja abierta por otro usuario');
             }

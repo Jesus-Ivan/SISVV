@@ -71,7 +71,7 @@ class NuevaEntrada extends Component
     #[Computed()]
     public function bodegas()
     {
-        return Bodega::where('tipo', AlmacenConstants::BODEGA_INTER_KEY)->get();
+        return Bodega::activas()->where('tipo', AlmacenConstants::BODEGA_INTER_KEY)->get();
     }
 
     #[Computed()]

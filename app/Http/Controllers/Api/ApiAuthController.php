@@ -3,15 +3,17 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\PuntoVenta;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ApiAuthController extends Controller
 {
     /**
-     * Inicia sesión de mesero y retorna token Sanctum con sus permisos asociados.
+     * Inicia sesión de mesero/cajero y retorna token Sanctum con acceso a puntos de venta activos.
      */
     public function login(Request $request)
     {
@@ -21,7 +23,7 @@ class ApiAuthController extends Controller
             'device_name' => 'nullable|string',
         ]);
 
-        $user = User::where('email', $request->email)->first();
+        $user = User::withTrashed()->where('email', $request->email)->first();
 
         if (!$user || !Hash::check($request->password, $user->password)) {
             return response()->json([
@@ -29,25 +31,51 @@ class ApiAuthController extends Controller
             ], 401);
         }
 
-        // Obtener permisos y roles en puntos de venta para el usuario
-        $permisos = DB::table('users_permisos')
-            ->join('puntos_venta', 'users_permisos.clave_punto_venta', '=', 'puntos_venta.clave')
-            ->select('users_permisos.clave_punto_venta', 'puntos_venta.nombre as punto_venta_nombre', 'users_permisos.clave_rol')
-            ->where('users_permisos.id_user', $user->id)
-            ->where('users_permisos.clave_departamento', 'PV')
-            ->get();
+        if (!$user->estaActivo()) {
+            return response()->json([
+                'message' => 'Esta cuenta ha sido inhabilitada. Contacta al departamento de sistemas.'
+            ], 403);
+        }
 
-        // Solo tienen acceso a la aplicación los roles MES (mesero) y CAJ (cajero)
+        // Verificar permisos en PV o superadmin SIS
+        $permisoPv = DB::table('users_permisos')
+            ->where('id_user', $user->id)
+            ->where('clave_departamento', 'PV')
+            ->first();
+
+        $esSistemas = DB::table('users_permisos')
+            ->where('id_user', $user->id)
+            ->where('clave_departamento', 'SIS')
+            ->exists();
+
         $rolesPermitidos = ['MES', 'CAJ'];
-        $tieneAcceso = $permisos->contains(function ($permiso) use ($rolesPermitidos) {
-            return in_array($permiso->clave_rol, $rolesPermitidos, true);
-        });
+        $rolEfectivo = null;
 
-        if (! $tieneAcceso) {
+        if ($permisoPv && in_array($permisoPv->clave_rol, $rolesPermitidos, true)) {
+            $rolEfectivo = $permisoPv->clave_rol;
+        } elseif ($esSistemas) {
+            $rolEfectivo = 'CAJ';
+        }
+
+        if (!$rolEfectivo) {
             return response()->json([
                 'message' => 'No tienes permisos para usar la aplicación.'
             ], 403);
         }
+
+        // Con permiso de departamento PV (o SIS), el usuario accede a todos los puntos de venta activos
+        $queryPv = PuntoVenta::query()->orderBy('nombre', 'asc');
+        if (Schema::hasColumn('puntos_venta', 'activo')) {
+            $queryPv->where('activo', true);
+        }
+
+        $permisos = $queryPv->get()->map(function ($pv) use ($rolEfectivo) {
+            return [
+                'clave_punto_venta' => $pv->clave,
+                'punto_venta_nombre' => $pv->nombre,
+                'clave_rol' => $rolEfectivo,
+            ];
+        });
 
         // Crear token de Sanctum
         $token = $user->createToken($request->device_name ?? 'mobile_app')->plainTextToken;

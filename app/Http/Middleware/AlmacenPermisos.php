@@ -17,7 +17,7 @@ class AlmacenPermisos
     public function handle(Request $request, Closure $next): Response
     {
         $result = UserPermisos::where('id_user', auth()->user()->id)
-            ->where('clave_departamento', 'ALM')
+            ->whereIn('clave_departamento', ['ALM', 'SIS'])
             ->first();
         if (! $result) {
             return redirect()->route('home')->with('error_permisos', 'No tienes permisos para almacen');

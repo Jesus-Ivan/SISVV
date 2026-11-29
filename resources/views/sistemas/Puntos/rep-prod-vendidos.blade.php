@@ -22,7 +22,7 @@
                 <select name="codigopv" id="codigopv">
                     <option value="ALL">TODOS</option>
                     @foreach ($puntos as $punto)
-                        <option value="{{ $punto->clave }}">{{ $punto->nombre }}</option>
+                        <option value="{{ $punto->clave }}">{{ $punto->nombre }}{{ (isset($punto->activo) && !$punto->activo) ? ' (Oculto)' : '' }}</option>
                     @endforeach
                 </select>
             </div>

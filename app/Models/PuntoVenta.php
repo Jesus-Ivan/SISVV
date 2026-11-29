@@ -14,12 +14,17 @@ class PuntoVenta extends Model
     //Desactivar los timestamps para este modelo
     public $timestamps = false;
     //Propiedades restringidas para asignacion masiva
-    protected $guarded = ['clave'];
+    protected $guarded = [];
     //Clave primaria
     protected $primaryKey = 'clave';
     //Desactivar el autoincremento
     public $incrementing = false;
     protected $keyType = 'string';
+
+    protected $casts = [
+        'inventariable' => 'boolean',
+        'activo' => 'boolean',
+    ];
 
     public function caja(): HasMany
     {

@@ -8,6 +8,7 @@ use App\Models\DetallesVentaProducto;
 use App\Models\Insumo;
 use App\Models\MovimientosAlmacen;
 use App\Models\Producto;
+use App\Models\PuntoVenta;
 use App\Models\Venta;
 use Carbon\Carbon;
 use Exception;
@@ -61,6 +62,12 @@ class ProductosService
      */
     public function descontarStock($productos, Caja $caja)
     {
+        // Verificar si el punto de venta es inventariable
+        $punto = PuntoVenta::find($caja->clave_punto_venta);
+        if ($punto && !$punto->inventariable) {
+            return;
+        }
+
         //Obtener todos los insumos
         $insumos = Insumo::all();
 

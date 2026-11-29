@@ -23,6 +23,24 @@
         </div>
     </div>
 
+    {{-- ALERTAS DE NOTIFICACIÓN --}}
+    @if (session('success'))
+        <div class="flex items-center p-4 my-2 text-green-800 border-t-4 border-green-300 bg-green-50 dark:text-green-400 dark:bg-gray-800 dark:border-green-800 rounded-b shadow-sm" role="alert">
+            <svg class="flex-shrink-0 w-4 h-4 me-3" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
+                <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
+            </svg>
+            <span class="text-sm font-medium">{{ session('success') }}</span>
+        </div>
+    @endif
+    @if (session('fail'))
+        <div class="flex items-center p-4 my-2 text-red-800 border-t-4 border-red-300 bg-red-50 dark:text-red-400 dark:bg-gray-800 dark:border-red-800 rounded-b shadow-sm" role="alert">
+            <svg class="flex-shrink-0 w-4 h-4 me-3" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
+                <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
+            </svg>
+            <span class="text-sm font-medium">{{ session('fail') }}</span>
+        </div>
+    @endif
+
     <div class="my-3">
         {{-- TABLA DE SOCIOS --}}
         <div class="relative overflow-x-auto shadow-md sm:rounded-lg">
@@ -37,6 +55,9 @@
                         </th>
                         <th scope="col" class="px-6 py-3 min-w-60">
                             ESTADO
+                        </th>
+                        <th scope="col" class="px-6 py-3 min-w-44 text-center">
+                            Firma
                         </th>
                         <th scope="col" class="px-6 py-3 min-w-60 text-center">
                             ACCIONES
@@ -75,6 +96,24 @@
                                     </p>
                                 @else
                                     <span class="text-green-600 font-bold">ACTIVO</span>
+                                @endif
+                            </td>
+                            {{-- CONTROL DE FIRMA (EXCLUSIVO SISTEMAS) --}}
+                            <td class="min-w-44 px-6 py-4 text-center">
+                                @if ($socio->deleted_at)
+                                    <span class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-gray-400 bg-gray-100 rounded-full dark:bg-gray-800 dark:text-gray-500">
+                                        No disponible
+                                    </span>
+                                @else
+                                    <button type="button"
+                                        wire:click="toggleFirma({{ $socio->id }})"
+                                        wire:loading.attr="disabled"
+                                        wire:target="toggleFirma({{ $socio->id }})"
+                                        title="{{ $socio->firma ? 'Deshabilitar firma para socio #' . $socio->id : 'Habilitar firma para socio #' . $socio->id }}"
+                                        class="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-offset-2 {{ $socio->firma ? 'text-green-700 bg-green-50 border-green-300 hover:bg-green-100 focus:ring-green-500 dark:bg-green-900/30 dark:text-green-400 dark:border-green-800' : 'text-gray-600 bg-gray-50 border-gray-300 hover:bg-gray-100 focus:ring-gray-400 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-600' }}">
+                                        <span class="w-2.5 h-2.5 rounded-full {{ $socio->firma ? 'bg-green-500 ring-2 ring-green-300 dark:ring-green-800' : 'bg-gray-400' }}"></span>
+                                        <span>{{ $socio->firma ? 'Firma autorizada' : 'Sin firma' }}</span>
+                                    </button>
                                 @endif
                             </td>
                             <td class="min-w-60 px-6 py-4 text-center">

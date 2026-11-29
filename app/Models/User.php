@@ -84,4 +84,8 @@ class User extends Authenticatable
     {
         return $this->hasMany(UserPermisos::class, 'id_user', 'id');
     }
+    public function tareasProgramadas(): HasMany
+    {
+        return $this->hasMany(TareaProgramada::class, 'id_usuario_creador');
+    }
 }

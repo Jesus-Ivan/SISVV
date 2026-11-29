@@ -32,16 +32,16 @@
                 @foreach ($listaCargosFijos as $indexFijo => $fijo)
                     <tr wire:key="{{ $indexFijo }}"
                         class="bg-white border-b dark:bg-gray-800 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600">
-                        <td class="px-6 py-2 {{ $fijo['auto_delete'] ? 'text-orange-600 font-semibold' : '' }}">
+                        <td class="px-6 py-2">
                             {{ $fijo['cuota']['id'] }}
                         </td>
-                        <td class="px-6 py-2 {{ $fijo['auto_delete'] ? 'text-orange-600 font-semibold' : '' }}">
+                        <td class="px-6 py-2">
                             {{ $fijo['cuota']['descripcion'] }}
                             <p class="italic">
                                 {{ $fijo['locker'] ? $fijo['locker']['numero'] . '-' . $fijo['locker']['seccion'] : '' }}
                             </p>
                         </td>
-                        <td class="px-6 py-2 {{ $fijo['auto_delete'] ? 'text-orange-600 font-semibold' : '' }}">
+                        <td class="px-6 py-2">
                             ${{ number_format($fijo['monto_personalizado'] ?? $fijo['cuota']['monto'], 2) }}
                         </td>
                         <td class="px-6 py-2 h-14 flex items-center gap-1">

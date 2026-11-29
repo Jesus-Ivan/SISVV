@@ -296,6 +296,7 @@ Route::prefix('sistemas')->middleware(['auth', 'sistemas'])->group(function () {
         Route::post('/recibos-mes', [ReportesController::class, 'recibosMes'])->name('sistemas.reportes.recibos');
         Route::post('/socios-actuales', [ReportesController::class, 'socios'])->name('sistemas.reportes.socios');
         Route::post('/firmas', [ReportesController::class, 'reporteFirmas'])->name('sistemas.reportes.firmas');
+        Route::post('/auditoria', [ReportesController::class, 'reporteAuditoria'])->name('sistemas.reportes.auditoria');
     });
     Route::prefix('portico')->group(function () {
         Route::get('/', [SistemasController::class, 'portico'])->name('sistemas.portico');
@@ -309,6 +310,7 @@ Route::prefix('sistemas')->middleware(['auth', 'sistemas'])->group(function () {
 
     //RECEPCION
     Route::prefix('recepcion')->group(function () {
+        Route::view('/tareas-programadas', 'sistemas.Recepcion.tareas-programadas')->name('sistemas.recepcion.tareas-programadas');
         Route::view('/cuotas', 'sistemas.Recepcion.cuotas')->name('sistemas.cuotas');
         Route::view('/', 'sistemas.Recepcion.lista-socios')->name('sistemas.lista-socios');
         Route::get('/editar-cuotas/{socio}', [SistemasController::class, 'editarCuotas'])->name('sistemas.editar-cuotas');

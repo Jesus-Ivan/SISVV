@@ -34,8 +34,14 @@ class Baja extends Component
         ])
             ->first();
 
+        if (!$locker) {
+            session()->flash('fail', "El locker $this->input_search ($this->seccion_general) no existe.");
+            $this->dispatch('action-message-locker');
+            return;
+        }
+
         //validar el locker
-        if ($locker?->estado_actual === LockersConstants::ENUM_ESTADO_LOCKER[0]) {
+        if ($locker->estado_actual === LockersConstants::ENUM_ESTADO_LOCKER[0]) {
             //Emitimos mensaje de sesion 
             session()->flash('fail', "El locker $this->input_search ($this->seccion_general) Ya esta disponible.");
             $this->dispatch('action-message-locker');

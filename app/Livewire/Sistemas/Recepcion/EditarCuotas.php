@@ -4,6 +4,7 @@ namespace App\Livewire\Sistemas\Recepcion;
 
 use App\Models\Socio;
 use App\Models\SocioCuota;
+use App\Services\CuotaService;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -46,14 +47,22 @@ class EditarCuotas extends Component
         ]);
 
         try {
-            DB::transaction(function () {
+            $cuotaService = app(CuotaService::class);
+            $actor = auth()->user()?->name ?? 'Sistemas';
+
+            DB::transaction(function () use ($cuotaService, $actor) {
                 foreach ($this->cuotas as $cuota) {
-                    $texto = ($cuota['texto_concepto'] ?? '') !== '' ? $cuota['texto_concepto'] : null;
-                    SocioCuota::where('id', $cuota['id'])->update([
-                        'monto_personalizado' => ($cuota['monto_personalizado'] ?? '') !== '' ? $cuota['monto_personalizado'] : null,
-                        'texto_concepto'      => $texto,
-                        'posicion_texto'      => $texto ? ($cuota['posicion_texto'] ?? 'izquierda') : null,
-                    ]);
+                    $monto = ($cuota['monto_personalizado'] ?? '') !== '' ? (float) $cuota['monto_personalizado'] : null;
+                    $texto = ($cuota['texto_concepto'] ?? '') !== '' ? trim($cuota['texto_concepto']) : null;
+                    $posicion = $texto ? ($cuota['posicion_texto'] ?? 'izquierda') : null;
+
+                    $cuotaService->actualizarMontoPersonalizado(
+                        $cuota['id'],
+                        $monto,
+                        $texto,
+                        $posicion,
+                        $actor
+                    );
                 }
             });
 

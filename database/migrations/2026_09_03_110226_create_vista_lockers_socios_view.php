@@ -13,7 +13,7 @@ return new class extends Migration
     public function up(): void
     {
         DB::statement("
-            CREATE VIEW vista_lockers_socios AS
+            CREATE OR REPLACE VIEW vista_lockers_socios AS
             SELECT 
                 l.id_locker,
                 l.numero,

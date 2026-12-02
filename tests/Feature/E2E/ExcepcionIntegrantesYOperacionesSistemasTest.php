@@ -245,12 +245,19 @@ class ExcepcionIntegrantesYOperacionesSistemasTest extends TestCase
             ->assertSee('Autorización en modal');
 
         $component
+            ->set('motivoReactivacionIntegrante', 'Reincorporación de hija autorizada')
             ->call('reactivarIntegrante', $intEliminado->id)
-            ->assertSet('modalError', null);
+            ->assertSet('modalError', null)
+            ->assertSet('motivoReactivacionIntegrante', '');
 
         $this->assertDatabaseHas('integrantes_socios', [
             'id'         => $intEliminado->id,
             'deleted_at' => null,
+        ]);
+        $this->assertDatabaseHas('movimientos_auditoria', [
+            'tipo_movimiento' => MovimientoAuditoria::TIPO_REACTIVACION_INTEGRANTE,
+            'id_socio'        => $socio->id,
+            'descripcion'     => 'Reincorporación de hija autorizada',
         ]);
 
         // 3. Cambiar a pestaña Cuotas personalizadas -> renderiza EditarCuotas embebido y ruta standalone ya no existe
@@ -286,5 +293,35 @@ class ExcepcionIntegrantesYOperacionesSistemasTest extends TestCase
             ->assertSee("Firma habilitada exitosamente para el socio #{$socio->id}.");
 
         $this->assertSame(1, (int) $socio->fresh()->firma);
+
+        // 5. Baja definitiva con motivo/observaciones personalizado desde el modal
+        $component
+            ->set('motivoBajaDefinitiva', 'Cambio de residencia autorizado por gerencia')
+            ->call('deleteSocio', $socio->id)
+            ->assertSet('motivoBajaDefinitiva', '')
+            ->assertSee('Cambio de residencia autorizado por gerencia');
+
+        $this->assertSoftDeleted('socios', ['id' => $socio->id]);
+        $this->assertDatabaseHas('movimientos_auditoria', [
+            'tipo_movimiento' => MovimientoAuditoria::TIPO_BAJA_DEFINITIVA_SOCIO,
+            'id_socio'        => $socio->id,
+            'descripcion'     => 'Cambio de residencia autorizado por gerencia',
+        ]);
+
+        // 6. Restaurar socio con motivo/observaciones personalizado desde el modal
+        $component
+            ->set('motivoReactivacionSocio', 'Reingreso autorizado tras liquidar saldo')
+            ->call('restoreSocio', $socio->id)
+            ->assertSet('motivoReactivacionSocio', '');
+
+        $this->assertDatabaseHas('socios', [
+            'id'         => $socio->id,
+            'deleted_at' => null,
+        ]);
+        $this->assertDatabaseHas('movimientos_auditoria', [
+            'tipo_movimiento' => MovimientoAuditoria::TIPO_REACTIVACION_SOCIO,
+            'id_socio'        => $socio->id,
+            'descripcion'     => 'Reingreso autorizado tras liquidar saldo',
+        ]);
     }
 }

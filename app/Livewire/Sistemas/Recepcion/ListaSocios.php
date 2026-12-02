@@ -22,6 +22,9 @@ class ListaSocios extends Component
     public string $tabActiva = 'general';
     public ?string $limiteExcepcionInput = null;
     public string $motivoExcepcion = '';
+    public string $motivoBajaDefinitiva = '';
+    public string $motivoReactivacionSocio = '';
+    public string $motivoReactivacionIntegrante = '';
     public ?string $modalSuccess = null;
     public ?string $modalError = null;
 
@@ -40,6 +43,9 @@ class ListaSocios extends Component
             ? (string) $socio->limite_integrantes_excepcion
             : '';
         $this->motivoExcepcion = $this->obtenerMotivoExcepcionActual($socio);
+        $this->motivoBajaDefinitiva = '';
+        $this->motivoReactivacionSocio = '';
+        $this->motivoReactivacionIntegrante = '';
         $this->modalSuccess = null;
         $this->modalError = null;
 
@@ -61,6 +67,9 @@ class ListaSocios extends Component
         $this->tabActiva = 'general';
         $this->limiteExcepcionInput = null;
         $this->motivoExcepcion = '';
+        $this->motivoBajaDefinitiva = '';
+        $this->motivoReactivacionSocio = '';
+        $this->motivoReactivacionIntegrante = '';
         $this->modalSuccess = null;
         $this->modalError = null;
 
@@ -117,14 +126,36 @@ class ListaSocios extends Component
         ];
     }
 
+    #[Computed]
+    public function ultimaBajaDefinitivaSeleccionado(): ?MovimientoAuditoria
+    {
+        $socio = $this->socioSeleccionado;
+        if (!$socio || !$socio->deleted_at) {
+            return null;
+        }
+
+        return MovimientoAuditoria::porSocio($socio->id)
+            ->porTipo(MovimientoAuditoria::TIPO_BAJA_DEFINITIVA_SOCIO)
+            ->latest('id')
+            ->first();
+    }
+
     // Marca a un socio eliminado utilizando SoftDeleted
-    public function deleteSocio($id): void
+    public function deleteSocio($id, ?string $motivo = null): void
     {
         $this->modalSuccess = null;
         $this->modalError = null;
 
+        $motivoFinal = trim((string) ($motivo ?? $this->motivoBajaDefinitiva));
+        if ($motivoFinal === '') {
+            $motivoFinal = 'Baja definitiva desde lista de socios';
+        } elseif (mb_strlen($motivoFinal) > 500) {
+            $motivoFinal = mb_substr($motivoFinal, 0, 500);
+        }
+
         try {
-            app(SocioService::class)->bajaDefinitiva($id, 'Baja definitiva desde lista de socios');
+            app(SocioService::class)->bajaDefinitiva($id, $motivoFinal);
+            $this->motivoBajaDefinitiva = '';
             $mensaje = "Socio #{$id} dado de baja definitiva correctamente.";
             session()->flash('success', $mensaje);
             if ($this->socioSeleccionadoId === (int) $id) {
@@ -139,13 +170,21 @@ class ListaSocios extends Component
     }
 
     // Restaura a un socio eliminado
-    public function restoreSocio($id): void
+    public function restoreSocio($id, ?string $motivo = null): void
     {
         $this->modalSuccess = null;
         $this->modalError = null;
 
+        $motivoFinal = trim((string) ($motivo ?? $this->motivoReactivacionSocio));
+        if ($motivoFinal === '') {
+            $motivoFinal = 'Reactivación desde lista de socios';
+        } elseif (mb_strlen($motivoFinal) > 500) {
+            $motivoFinal = mb_substr($motivoFinal, 0, 500);
+        }
+
         try {
-            app(SocioService::class)->reactivar($id, [], auth()->user()?->name, 'Reactivación desde lista de socios');
+            app(SocioService::class)->reactivar($id, [], auth()->user()?->name, $motivoFinal);
+            $this->motivoReactivacionSocio = '';
             $mensaje = "Socio #{$id} restaurado correctamente.";
             session()->flash('success', $mensaje);
             if ($this->socioSeleccionadoId === (int) $id) {
@@ -245,7 +284,7 @@ class ListaSocios extends Component
         $this->guardarExcepcionIntegrantes();
     }
 
-    public function reactivarIntegrante(int $idIntegrante): void
+    public function reactivarIntegrante(int $idIntegrante, ?string $motivo = null): void
     {
         $this->modalSuccess = null;
         $this->modalError = null;
@@ -272,13 +311,21 @@ class ListaSocios extends Component
             return;
         }
 
+        $motivoFinal = trim((string) ($motivo ?? $this->motivoReactivacionIntegrante));
+        if ($motivoFinal === '') {
+            $motivoFinal = 'Reactivación directa desde Operaciones de Sistemas';
+        } elseif (mb_strlen($motivoFinal) > 500) {
+            $motivoFinal = mb_substr($motivoFinal, 0, 500);
+        }
+
         try {
             $reactivado = app(IntegranteService::class)->reactivar(
                 $integrante,
                 auth()->user()?->name,
-                'Reactivación directa desde Operaciones de Sistemas'
+                $motivoFinal
             );
 
+            $this->motivoReactivacionIntegrante = '';
             $nombre = trim("{$reactivado->nombre_integrante} {$reactivado->apellido_p_integrante} {$reactivado->apellido_m_integrante}");
             $this->modalSuccess = "Integrante {$nombre} (#{$reactivado->id}) reactivado correctamente.";
         } catch (\Throwable $e) {

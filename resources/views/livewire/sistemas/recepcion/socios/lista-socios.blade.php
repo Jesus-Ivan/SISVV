@@ -282,29 +282,67 @@
                         </div>
 
                         {{-- Ciclo de Vida del Socio (Baja definitiva / Restaurar) --}}
-                        <div class="p-4 rounded-lg border {{ $socioModal->deleted_at ? 'border-green-200 bg-green-50/50 dark:border-green-800 dark:bg-green-900/20' : 'border-red-200 bg-red-50/50 dark:border-red-800 dark:bg-red-900/20' }} flex items-center justify-between gap-3 flex-wrap">
-                            <div>
-                                <div class="text-xs font-semibold uppercase {{ $socioModal->deleted_at ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300' }}">
-                                    {{ $socioModal->deleted_at ? 'Restauración de Socio' : 'Baja Definitiva de Socio' }}
+                        @php
+                            $ultimaBajaDef = $this->ultimaBajaDefinitivaSeleccionado;
+                        @endphp
+                        <div class="p-4 rounded-lg border {{ $socioModal->deleted_at ? 'border-green-200 bg-green-50/50 dark:border-green-800 dark:bg-green-900/20' : 'border-red-200 bg-red-50/50 dark:border-red-800 dark:bg-red-900/20' }} space-y-3">
+                            <div class="flex items-start justify-between gap-3 flex-wrap">
+                                <div>
+                                    <div class="text-xs font-semibold uppercase {{ $socioModal->deleted_at ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300' }}">
+                                        {{ $socioModal->deleted_at ? 'Restauración de Socio' : 'Baja Definitiva de Socio' }}
+                                    </div>
+                                    <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-300">
+                                        {{ $socioModal->deleted_at
+                                            ? 'Reingresa al socio eliminado restaurando su registro y membresías.'
+                                            : 'Aplica baja definitiva (SoftDelete), libera casilleros y elimina cuotas de locker.' }}
+                                    </p>
+                                    @if ($socioModal->deleted_at && $ultimaBajaDef && $ultimaBajaDef->descripcion)
+                                        <p class="mt-1.5 text-xs text-red-800 dark:text-red-300">
+                                            <strong>Motivo de baja registrado:</strong> {{ $ultimaBajaDef->descripcion }}
+                                            <span class="text-[11px] text-gray-500 dark:text-gray-400">
+                                                ({{ $ultimaBajaDef->usuario_nombre }} · {{ $ultimaBajaDef->created_at?->format('Y-m-d H:i') }})
+                                            </span>
+                                        </p>
+                                    @endif
                                 </div>
-                                <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-300">
-                                    {{ $socioModal->deleted_at
-                                        ? 'Reingresa al socio eliminado restaurando su registro y membresías.'
-                                        : 'Aplica baja definitiva (SoftDelete), libera casilleros y elimina cuotas de locker.' }}
-                                </p>
                             </div>
+
                             @if ($socioModal->deleted_at)
-                                <button type="button" wire:click="restoreSocio({{ $socioModal->id }})"
-                                    wire:confirm="¿Deseas reingresar al socio {{ $socioModal->id }}?"
-                                    class="px-3.5 py-2 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-lg">
-                                    Restaurar socio
-                                </button>
+                                <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                                    <div class="flex-1">
+                                        <label for="motivoReactivacionSocio"
+                                            class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                            Motivo / observaciones de reactivación (opcional)
+                                        </label>
+                                        <input id="motivoReactivacionSocio" type="text" maxlength="500"
+                                            wire:model="motivoReactivacionSocio"
+                                            placeholder="Ej. Reingreso autorizado por gerencia, liquidación de adeudo..."
+                                            class="w-full p-2 text-xs text-gray-900 bg-white border border-gray-300 rounded-lg focus:ring-green-500 focus:border-green-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                                    </div>
+                                    <button type="button" wire:click="restoreSocio({{ $socioModal->id }})"
+                                        wire:confirm="¿Deseas reingresar al socio {{ $socioModal->id }}?"
+                                        class="px-3.5 py-2 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-lg whitespace-nowrap">
+                                        Restaurar socio
+                                    </button>
+                                </div>
                             @else
-                                <button type="button" wire:click="deleteSocio({{ $socioModal->id }})"
-                                    wire:confirm="¿Estás seguro de que quieres dar de baja definitiva al socio {{ $socioModal->id }}?"
-                                    class="px-3.5 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg">
-                                    Baja definitiva
-                                </button>
+                                <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                                    <div class="flex-1">
+                                        <label for="motivoBajaDefinitiva"
+                                            class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                            Motivo / observaciones (opcional)
+                                        </label>
+                                        <input id="motivoBajaDefinitiva" type="text" maxlength="500"
+                                            wire:model="motivoBajaDefinitiva"
+                                            placeholder="Ej. Solicitud por escrito, cambio de residencia, autorización gerencial..."
+                                            class="w-full p-2 text-xs text-gray-900 bg-white border border-gray-300 rounded-lg focus:ring-red-500 focus:border-red-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                                    </div>
+                                    <button type="button" wire:click="deleteSocio({{ $socioModal->id }})"
+                                        wire:confirm="¿Estás seguro de que quieres dar de baja definitiva al socio {{ $socioModal->id }}?"
+                                        class="px-3.5 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg whitespace-nowrap">
+                                        Baja definitiva
+                                    </button>
+                                </div>
                             @endif
                         </div>
 
@@ -404,6 +442,18 @@
                                     <div class="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
                                         Integrantes eliminados ({{ $detallesInt['eliminados']->count() }})
                                     </div>
+                                    @if (!$socioModal->deleted_at && $detallesInt['eliminados']->isNotEmpty())
+                                        <div class="mb-2">
+                                            <label for="motivoReactivacionIntegrante"
+                                                class="block text-[11px] font-medium text-gray-600 dark:text-gray-400 mb-1">
+                                                Motivo / observaciones al reactivar (opcional)
+                                            </label>
+                                            <input id="motivoReactivacionIntegrante" type="text" maxlength="500"
+                                                wire:model="motivoReactivacionIntegrante"
+                                                placeholder="Ej. Reincorporación autorizada por gerencia..."
+                                                class="w-full p-1.5 text-xs text-gray-900 bg-white border border-gray-300 rounded-lg focus:ring-green-500 focus:border-green-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                                        </div>
+                                    @endif
                                     @forelse ($detallesInt['eliminados'] as $intElim)
                                         <div class="flex items-center justify-between gap-2 py-1.5 px-2 mb-1 text-xs rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
                                             <div class="min-w-0">

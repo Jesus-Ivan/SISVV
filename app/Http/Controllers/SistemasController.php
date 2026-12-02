@@ -6,7 +6,6 @@ use App\Constants\PuntosConstants;
 use App\Exports\ProductosVendExport;
 use App\Exports\ProdVendTotalExport;
 use App\Models\Caja;
-use App\Models\Socio;
 use App\Models\DetallesCaja;
 use App\Models\DetallesVentaProducto;
 use App\Models\Producto;
@@ -28,11 +27,6 @@ use ZipArchive;
 
 class SistemasController extends Controller
 {
-    public function editarCuotas(Socio $socio)
-    {
-        return view('sistemas.Recepcion.editar-cuotas', ['socio' => $socio]);
-    }
-
     /**
      * Ejecuta manualmente la sincronización con la API PORTICO (el mismo comando
      * que corre en automático cada 6 horas). Se usa desde el botón en el módulo

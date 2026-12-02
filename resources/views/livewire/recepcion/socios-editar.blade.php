@@ -702,9 +702,9 @@
                 </h3>
                 @if ($reducirIntegrantes)
                     <p class="text-gray-500 dark:text-gray-400">
-                        Con dos membresías individuales solo se permite un familiar.
-                        Al guardar se eliminarán los integrantes adicionales, conservando únicamente el primero
-                        registrado.
+                        El límite permitido para la configuración resultante es de {{ $limiteIntegrantesResultante ?? 1 }} familiar(es).
+                        Al guardar se eliminarán los integrantes adicionales, conservando únicamente los primeros
+                        {{ $limiteIntegrantesResultante ?? 1 }} registrado(s).
                     </p>
                 @else
                     <p class="text-gray-500 dark:text-gray-400">

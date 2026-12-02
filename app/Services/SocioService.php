@@ -889,6 +889,84 @@ class SocioService
     }
 
     /**
+     * Configura o remueve el límite excepcional de integrantes para un socio (NULL = regla estándar).
+     * Registra auditoría EXCEPCION_INTEGRANTES_SOCIO.
+     */
+    public function actualizarExcepcionIntegrantes(
+        int|Socio $socio,
+        ?int $limite,
+        ?string $motivo = null,
+        ?string $actor = null
+    ): Socio {
+        if ($limite !== null && ($limite < 1 || $limite > 255)) {
+            throw new InvalidArgumentException('El límite excepcional de integrantes debe ser un entero entre 1 y 255 (o vacío para usar la regla estándar).');
+        }
+
+        $socioModel = $this->resolverSocio($socio, allowTrashed: true);
+
+        return DB::transaction(function () use ($socioModel, $limite, $motivo, $actor) {
+            $limiteAnterior = $socioModel->limite_integrantes_excepcion !== null
+                ? (int) $socioModel->limite_integrantes_excepcion
+                : null;
+
+            if ($limiteAnterior === $limite) {
+                return $socioModel;
+            }
+
+            $socioModel->limite_integrantes_excepcion = $limite;
+            $socioModel->save();
+
+            $descripcionDefecto = $limite !== null
+                ? "Excepción gerencial de integrantes configurada: máximo {$limite} integrante(s)"
+                : 'Excepción gerencial de integrantes removida (regla estándar restaurada)';
+
+            $this->auditoriaService->registrarMovimiento(
+                tipoMovimiento: MovimientoAuditoria::TIPO_EXCEPCION_INTEGRANTES_SOCIO,
+                entidadTipo: 'Socio',
+                entidadId: $socioModel->id,
+                idSocio: $socioModel->id,
+                socioNombre: $this->obtenerNombreCompleto($socioModel),
+                idUsuario: auth()->id() ?? null,
+                usuarioNombre: $actor,
+                datosAnteriores: ['limite_integrantes_excepcion' => $limiteAnterior],
+                datosNuevos: ['limite_integrantes_excepcion' => $limite],
+                descripcion: $this->resolverMotivo($motivo, $descripcionDefecto)
+            );
+
+            return $socioModel->fresh();
+        });
+    }
+
+    /**
+     * Calcula el límite máximo de integrantes permitido para un socio dado un conjunto de claves de membresía.
+     * - Retorna null si no tiene límite (al menos 1 membresía no-individual).
+     * - Si todas las membresías son INDIVIDUAL, retorna max(cupoBase, limite_integrantes_excepcion ?? 0),
+     *   donde cupoBase es 0 con 1 individual y 1 con doble individual (>= 2).
+     */
+    public function calcularLimiteEfectivoIntegrantes(Socio $socioModel, array $clavesEvaluar): ?int
+    {
+        $claves = array_values(array_filter(array_map(fn($c) => trim((string) $c), $clavesEvaluar)));
+        if (empty($claves)) {
+            return 0;
+        }
+
+        $individualesCount = 0;
+        foreach ($claves as $clave) {
+            if (!$this->esMembresiaIndividual($clave)) {
+                return null;
+            }
+            $individualesCount++;
+        }
+
+        $limiteBase = $individualesCount >= 2 ? 1 : 0;
+        $excepcion = ($socioModel->limite_integrantes_excepcion !== null && (int) $socioModel->limite_integrantes_excepcion > 0)
+            ? (int) $socioModel->limite_integrantes_excepcion
+            : 0;
+
+        return max($limiteBase, $excepcion);
+    }
+
+    /**
      * Sincroniza el estado multi-membresía de un socio utilizando un modelo híbrido
      * de FSM en 2 niveles (Macro-Estado del Socio + Micro-Transiciones por Membresía).
      */
@@ -1186,20 +1264,18 @@ class SocioService
             ];
         }
 
-        $individualesCount = 0;
-        foreach ($clavesActivas as $clave) {
-            if (!$this->esMembresiaIndividual((string) $clave)) {
-                return [
-                    'permitido' => true,
-                    'limite'    => null,
-                    'actuales'  => $actuales,
-                    'motivo'    => null,
-                ];
-            }
-            $individualesCount++;
+        $limiteEfectivo = $this->calcularLimiteEfectivoIntegrantes($socioModel, $clavesActivas);
+
+        if ($limiteEfectivo === null) {
+            return [
+                'permitido' => true,
+                'limite'    => null,
+                'actuales'  => $actuales,
+                'motivo'    => null,
+            ];
         }
 
-        if ($individualesCount < 2) {
+        if ($limiteEfectivo === 0) {
             $clavesStr = implode(', ', $clavesActivas);
             return [
                 'permitido' => false,
@@ -1209,18 +1285,25 @@ class SocioService
             ];
         }
 
-        if ($actuales >= 1) {
+        $tieneExcepcion = $socioModel->limite_integrantes_excepcion !== null
+            && (int) $socioModel->limite_integrantes_excepcion > 0;
+
+        if ($actuales >= $limiteEfectivo) {
+            $motivoTope = $tieneExcepcion
+                ? "El socio #{$socioModel->id} ya alcanzó el límite excepcional autorizado de {$limiteEfectivo} integrante(s) activo(s)."
+                : "El socio #{$socioModel->id} cuenta con Doble Membresía Individual y ya alcanzó el límite máximo de 1 integrante activo.";
+
             return [
                 'permitido' => false,
-                'limite'    => 1,
+                'limite'    => $limiteEfectivo,
                 'actuales'  => $actuales,
-                'motivo'    => "El socio #{$socioModel->id} cuenta con Doble Membresía Individual y ya alcanzó el límite máximo de 1 integrante activo.",
+                'motivo'    => $motivoTope,
             ];
         }
 
         return [
             'permitido' => true,
-            'limite'    => 1,
+            'limite'    => $limiteEfectivo,
             'actuales'  => $actuales,
             'motivo'    => null,
         ];
@@ -1468,18 +1551,16 @@ class SocioService
             return;
         }
 
-        $individualesCount = 0;
-        foreach ($clavesActivas as $clave) {
-            if (!$this->esMembresiaIndividual((string) $clave)) {
-                return;
-            }
-            $individualesCount++;
+        $limiteEfectivo = $this->calcularLimiteEfectivoIntegrantes($socioModel, $clavesActivas);
+
+        if ($limiteEfectivo === null || $integrantesActivos->count() <= $limiteEfectivo) {
+            return;
         }
 
         $nombreActor = $actor ?? (auth()->check() ? auth()->user()->name : 'Sistema');
         $motivoLimpio = ($motivo !== null && trim($motivo) !== '') ? trim($motivo) : null;
 
-        if ($individualesCount < 2) {
+        if ($limiteEfectivo === 0) {
             $motivoBaja = $motivoLimpio
                 ? "[Cascada automática - membresía individual única] Motivo origen: {$motivoLimpio}"
                 : '[Cascada automática - membresía individual única] Baja de integrante por configuración de membresías';
@@ -1487,12 +1568,20 @@ class SocioService
             foreach ($integrantesActivos as $integrante) {
                 $this->integranteService->darDeBaja($integrante, $motivoBaja, $nombreActor);
             }
-        } elseif ($integrantesActivos->count() > 1) {
-            $motivoReduccion = $motivoLimpio
-                ? "[Cascada automática - límite de doble membresía individual] Motivo origen: {$motivoLimpio}"
-                : '[Cascada automática - límite de doble membresía individual] Baja de integrante excedente';
+        } else {
+            $tieneExcepcion = $socioModel->limite_integrantes_excepcion !== null
+                && (int) $socioModel->limite_integrantes_excepcion > 0
+                && ($limiteEfectivo > 1 || count($clavesActivas) < 2);
 
-            foreach ($integrantesActivos->skip(1) as $integrante) {
+            $etiquetaLimite = $tieneExcepcion
+                ? "límite excepcional de {$limiteEfectivo} integrante(s)"
+                : 'límite de doble membresía individual';
+
+            $motivoReduccion = $motivoLimpio
+                ? "[Cascada automática - {$etiquetaLimite}] Motivo origen: {$motivoLimpio}"
+                : "[Cascada automática - {$etiquetaLimite}] Baja de integrante excedente";
+
+            foreach ($integrantesActivos->skip($limiteEfectivo) as $integrante) {
                 $this->integranteService->darDeBaja($integrante, $motivoReduccion, $nombreActor);
             }
         }

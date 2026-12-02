@@ -19,6 +19,9 @@ class Socio extends Model
     public $timestamps = false;
     protected $guarded = [];
     protected $primaryKey = 'id';
+    protected $casts = [
+        'limite_integrantes_excepcion' => 'integer',
+    ];
 
     // Todas las membresías del socio (nueva relación principal)
     public function socioMembresias(): HasMany

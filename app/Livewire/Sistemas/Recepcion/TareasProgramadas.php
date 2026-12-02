@@ -301,6 +301,10 @@ class TareasProgramadas extends Component
         }
 
         $socioService = app(\App\Services\SocioService::class);
+        $socioModel = Socio::withTrashed()->find((int) $this->id_socio);
+        if (!$socioModel) {
+            return null;
+        }
         $totalIntegrantes = $integrantesActivos->count();
 
         if ($this->tipo_tarea === TareaProgramada::TIPO_BAJA_TEMPORAL_SOCIO) {
@@ -309,14 +313,28 @@ class TareasProgramadas extends Component
             }
 
             $claveMayorCosto = $socioService->obtenerMembresiaMayorCosto($this->id_socio, $this->membresiasSocio);
-            if (!$claveMayorCosto || !$socioService->esMembresiaIndividual($claveMayorCosto)) {
+            if (!$claveMayorCosto) {
                 return null;
             }
 
+            $limiteEfectivo = $socioService->calcularLimiteEfectivoIntegrantes($socioModel, [$claveMayorCosto]);
+            if ($limiteEfectivo === null || $totalIntegrantes <= $limiteEfectivo) {
+                return null;
+            }
+
+            if ($limiteEfectivo === 0) {
+                return [
+                    'tipo'     => 'ELIMINACION_TOTAL',
+                    'cantidad' => $totalIntegrantes,
+                    'mensaje'  => "Advertencia de pérdida de integrantes: En Baja Temporal el socio conservará únicamente su membresía de mayor costo ({$claveMayorCosto}), la cual es INDIVIDUAL, por lo que al ejecutarse la tarea se darán de baja automáticamente sus {$totalIntegrantes} integrante(s) activo(s) (y sus casilleros pasarán al titular).",
+                ];
+            }
+
+            $excedentes = $totalIntegrantes - $limiteEfectivo;
             return [
-                'tipo'     => 'ELIMINACION_TOTAL',
-                'cantidad' => $totalIntegrantes,
-                'mensaje'  => "Advertencia de pérdida de integrantes: En Baja Temporal el socio conservará únicamente su membresía de mayor costo ({$claveMayorCosto}), la cual es INDIVIDUAL, por lo que al ejecutarse la tarea se darán de baja automáticamente sus {$totalIntegrantes} integrante(s) activo(s) (y sus casilleros pasarán al titular).",
+                'tipo'     => 'REDUCCION_EXCEPCION',
+                'cantidad' => $excedentes,
+                'mensaje'  => "Advertencia de reducción de integrantes: En Baja Temporal el socio conservará su membresía {$claveMayorCosto} con límite excepcional de {$limiteEfectivo} integrante(s), por lo que al ejecutarse se darán de baja {$excedentes} integrante(s) excedente(s).",
             ];
         }
 
@@ -357,15 +375,13 @@ class TareasProgramadas extends Component
             return null;
         }
 
-        $individualesCount = 0;
-        foreach ($clavesResultantes as $clave) {
-            if (!$socioService->esMembresiaIndividual((string) $clave)) {
-                return null;
-            }
-            $individualesCount++;
+        $limiteEfectivo = $socioService->calcularLimiteEfectivoIntegrantes($socioModel, $clavesResultantes);
+
+        if ($limiteEfectivo === null || $totalIntegrantes <= $limiteEfectivo) {
+            return null;
         }
 
-        if ($individualesCount < 2) {
+        if ($limiteEfectivo === 0) {
             return [
                 'tipo'     => 'ELIMINACION_TOTAL',
                 'cantidad' => $totalIntegrantes,
@@ -373,18 +389,14 @@ class TareasProgramadas extends Component
             ];
         }
 
-        if ($totalIntegrantes > 1) {
-            $excedentes = $totalIntegrantes - 1;
-            $primero = trim("{$integrantesActivos->first()->nombre_integrante} {$integrantesActivos->first()->apellido_p_integrante}");
+        $excedentes = $totalIntegrantes - $limiteEfectivo;
+        $primero = trim("{$integrantesActivos->first()->nombre_integrante} {$integrantesActivos->first()->apellido_p_integrante}");
 
-            return [
-                'tipo'     => 'REDUCCION_DOBLE_INDIVIDUAL',
-                'cantidad' => $excedentes,
-                'mensaje'  => "Advertencia de Doble Membresía Individual: Solo se permite 1 familiar. Al ejecutarse se conservará al 1° integrante registrado ({$primero}) y se darán de baja los {$excedentes} integrante(s) adicional(es).",
-            ];
-        }
-
-        return null;
+        return [
+            'tipo'     => 'REDUCCION_DOBLE_INDIVIDUAL',
+            'cantidad' => $excedentes,
+            'mensaje'  => "Advertencia de límite de integrantes: Solo se permiten {$limiteEfectivo} familiar(es). Al ejecutarse se conservarán los primeros {$limiteEfectivo} registrado(s) (iniciando por {$primero}) y se darán de baja {$excedentes} integrante(s) adicional(es).",
+        ];
     }
 
     // =========================================================================

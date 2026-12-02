@@ -474,6 +474,7 @@ class AuditoriaServiceTest extends TestCase
             'TIPO_CAMBIO_ESTADO_MEMBRESIA',
             'TIPO_ADQUISICION_MEMBRESIA_EXTRA',
             'TIPO_BAJA_MEMBRESIA',
+            'TIPO_EXCEPCION_INTEGRANTES_SOCIO',
             'TIPO_REGISTRO_INTEGRANTE',
             'TIPO_ELIMINACION_INTEGRANTE',
             'TIPO_REACTIVACION_INTEGRANTE',
@@ -502,7 +503,7 @@ class AuditoriaServiceTest extends TestCase
             );
         }
 
-        $this->assertCount(28, MovimientoAuditoria::TIPOS_VALIDOS);
+        $this->assertCount(29, MovimientoAuditoria::TIPOS_VALIDOS);
     }
 
     public function test_resolver_departamento_actual_por_ruta_http(): void

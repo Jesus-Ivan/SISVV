@@ -21,6 +21,7 @@ class SociosEditar extends Component
     use WithFileUploads;
     public SocioForm $form;
     public bool $reducirIntegrantes = false;
+    public ?int $limiteIntegrantesResultante = null;
 
     #[Locked]
     public ?UserPermisos $permisos;
@@ -122,14 +123,17 @@ class SociosEditar extends Component
         }
 
         $totalIntegrantes = IntegrantesSocio::where('id_socio', $this->form->socio->id)->count();
+        $limiteResultante = $this->calcularLimiteIntegrantesAlGuardar();
 
-        if ($this->revisarPerdidaIntegrantes()) {
-            // Todas individuales y < 2: se perderán TODOS los integrantes
+        if ($totalIntegrantes > 0 && $limiteResultante === 0) {
+            // Límite efectivo 0: se perderán TODOS los integrantes
             $this->reducirIntegrantes = false;
+            $this->limiteIntegrantesResultante = 0;
             $this->dispatch('open-modal', name: 'modalAdvertencia');
-        } elseif ($this->form->esDobleIndividual() && $totalIntegrantes > 1) {
-            // Doble individual con más de 1 integrante: se reducirá a 1
+        } elseif ($totalIntegrantes > 0 && $limiteResultante !== null && $totalIntegrantes > $limiteResultante) {
+            // Límite efectivo N >= 1 con excedentes: se conservarán únicamente los primeros N
             $this->reducirIntegrantes = true;
+            $this->limiteIntegrantesResultante = $limiteResultante;
             $this->dispatch('open-modal', name: 'modalAdvertencia');
         } else {
             $this->actualizarSocio();
@@ -151,6 +155,7 @@ class SociosEditar extends Component
             session()->flash('fail', $th->getMessage());
         }
         $this->reducirIntegrantes = false;
+        $this->limiteIntegrantesResultante = null;
         $this->dispatch('close-modal');
         $this->dispatch('open-action-message');
     }
@@ -172,37 +177,33 @@ class SociosEditar extends Component
         //emitir evento para mostrar el action-message
         $this->dispatch('open-action-message');
     }
-    //Determina si al guardar se perderan los integrantes (todas las membresias activas quedarian INDIVIDUAL y menos de 2)
-    private function revisarPerdidaIntegrantes(): bool
-    {
-        $totalIntegrantes = \App\Models\IntegrantesSocio::where('id_socio', $this->form->socio->id)->count();
-        if ($totalIntegrantes === 0) {
-            return false;
-        }
 
+    /**
+     * Calcula el límite efectivo de integrantes resultante tras guardar los cambios actuales,
+     * respetando limite_integrantes_excepcion del socio. Retorna null si no hay límite.
+     */
+    private function calcularLimiteIntegrantesAlGuardar(): ?int
+    {
         $socioService = app(\App\Services\SocioService::class);
-        $individualesCount = 0;
-        $hayActivas = false;
+        $clavesActivas = [];
+
         foreach ($this->form->claves_membresia as $clave) {
             $estado = $this->form->estados_membresia[$clave] ?? 'MEN';
             if ($estado === 'CAN') {
                 continue;
             }
-            $hayActivas = true;
-            if (!$socioService->esMembresiaIndividual((string) $clave)) {
-                return false; // tiene al menos una no-individual → no se pierden integrantes
-            }
-            $individualesCount++;
+            $clavesActivas[] = (string) $clave;
         }
 
-        if (!$hayActivas) {
+        if (empty($clavesActivas)) {
             // Todas en CAN (baja temporal): evaluar únicamente la membresía de mayor costo remanente
             $claveMayorCosto = $socioService->obtenerMembresiaMayorCosto($this->form->socio->id);
-            return $claveMayorCosto ? $socioService->esMembresiaIndividual($claveMayorCosto) : false;
+            return $claveMayorCosto
+                ? $socioService->calcularLimiteEfectivoIntegrantes($this->form->socio, [$claveMayorCosto])
+                : null;
         }
 
-        // Solo se perderían los integrantes si todas son individuales Y hay menos de 2
-        return $individualesCount < 2;
+        return $socioService->calcularLimiteEfectivoIntegrantes($this->form->socio, $clavesActivas);
     }
 
     public function registrarIntegrante()

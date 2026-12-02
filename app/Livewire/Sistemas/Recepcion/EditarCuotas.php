@@ -3,7 +3,6 @@
 namespace App\Livewire\Sistemas\Recepcion;
 
 use App\Models\Socio;
-use App\Models\SocioCuota;
 use App\Services\CuotaService;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Locked;
@@ -15,6 +14,8 @@ class EditarCuotas extends Component
     public Socio $socio;
 
     public array $cuotas = [];
+    public ?string $mensajeSuccess = null;
+    public ?string $mensajeError = null;
 
     public function mount(Socio $socio): void
     {
@@ -35,6 +36,9 @@ class EditarCuotas extends Component
 
     public function guardar(): void
     {
+        $this->mensajeSuccess = null;
+        $this->mensajeError = null;
+
         $this->validate([
             'cuotas.*.monto_personalizado' => 'nullable|numeric|min:0|max:99999999.99',
             'cuotas.*.texto_concepto'      => 'nullable|string|max:100',
@@ -67,9 +71,11 @@ class EditarCuotas extends Component
             });
 
             $this->cargarCuotas();
-            session()->flash('success', 'Cuotas actualizadas correctamente.');
+            $this->mensajeSuccess = 'Cuotas actualizadas correctamente.';
+            session()->flash('success', $this->mensajeSuccess);
         } catch (\Throwable $e) {
-            session()->flash('fail', 'Ocurrió un error al guardar: ' . $e->getMessage());
+            $this->mensajeError = 'Ocurrió un error al guardar: ' . $e->getMessage();
+            session()->flash('fail', $this->mensajeError);
         }
     }
 
@@ -81,10 +87,10 @@ class EditarCuotas extends Component
             ->get()
             ->map(fn($sc) => [
                 'id'                  => $sc->id,
-                'descripcion'         => $sc->cuota->descripcion,
-                'tipo'                => $sc->cuota->tipo,
-                'clave_membresia'     => $sc->cuota->clave_membresia,
-                'monto_base'          => $sc->cuota->monto,
+                'descripcion'         => $sc->cuota?->descripcion ?? "Cuota #{$sc->id_cuota}",
+                'tipo'                => $sc->cuota?->tipo ?? '—',
+                'clave_membresia'     => $sc->cuota?->clave_membresia,
+                'monto_base'          => $sc->cuota?->monto ?? 0,
                 'monto_personalizado' => $sc->monto_personalizado,
                 'texto_concepto'      => $sc->texto_concepto,
                 'posicion_texto'      => $sc->posicion_texto ?? 'izquierda',

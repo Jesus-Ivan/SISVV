@@ -28,6 +28,7 @@ class MovimientoAuditoria extends Model
     public const TIPO_CAMBIO_ESTADO_MEMBRESIA     = 'CAMBIO_ESTADO_MEMBRESIA';
     public const TIPO_ADQUISICION_MEMBRESIA_EXTRA = 'ADQUISICION_MEMBRESIA_EXTRA';
     public const TIPO_BAJA_MEMBRESIA              = 'BAJA_MEMBRESIA';
+    public const TIPO_EXCEPCION_INTEGRANTES_SOCIO = 'EXCEPCION_INTEGRANTES_SOCIO';
 
     // Anualidades
     public const TIPO_ACTIVACION_ANUALIDAD        = 'ACTIVACION_ANUALIDAD';
@@ -102,6 +103,7 @@ class MovimientoAuditoria extends Model
         self::TIPO_CAMBIO_ESTADO_MEMBRESIA,
         self::TIPO_ADQUISICION_MEMBRESIA_EXTRA,
         self::TIPO_BAJA_MEMBRESIA,
+        self::TIPO_EXCEPCION_INTEGRANTES_SOCIO,
         self::TIPO_REGISTRO_INTEGRANTE,
         self::TIPO_ELIMINACION_INTEGRANTE,
         self::TIPO_REACTIVACION_INTEGRANTE,
@@ -218,6 +220,7 @@ class MovimientoAuditoria extends Model
                     self::TIPO_CAMBIO_ESTADO_MEMBRESIA,
                     self::TIPO_ADQUISICION_MEMBRESIA_EXTRA,
                     self::TIPO_BAJA_MEMBRESIA,
+                    self::TIPO_EXCEPCION_INTEGRANTES_SOCIO,
                 ],
             ],
             'integrantes' => [
@@ -304,6 +307,7 @@ class MovimientoAuditoria extends Model
             self::TIPO_CAMBIO_ESTADO_MEMBRESIA         => 'Cambio de Estado de Membresía',
             self::TIPO_ADQUISICION_MEMBRESIA_EXTRA     => 'Adquisición de Membresía Extra',
             self::TIPO_BAJA_MEMBRESIA                  => 'Baja de Membresía',
+            self::TIPO_EXCEPCION_INTEGRANTES_SOCIO     => 'Excepción de Integrantes (Socio)',
             self::TIPO_REGISTRO_INTEGRANTE             => 'Registro de Integrante',
             self::TIPO_ELIMINACION_INTEGRANTE          => 'Eliminación de Integrante',
             self::TIPO_REACTIVACION_INTEGRANTE         => 'Reactivación de Integrante',

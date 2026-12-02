@@ -251,46 +251,20 @@ class SocioForm extends Form
     }
 
     /**
-     * Se confirma la actualizacion de los datos del socio.\
-     * Elimina TODOS los integrantes de la membresia.
+     * Se confirma la actualizacion de los datos del socio cuando hay pérdida total o parcial de integrantes.
+     * Delega a update() -> SocioService::sincronizarMembresias() para aplicar el límite efectivo (incluyendo excepciones).
      */
     public function confirmUpdate()
     {
-        DB::transaction(function () {
-            //Buscamos todos los integrantes de la membresia
-            $integrantes = IntegrantesSocio::where('id_socio', $this->socio->id)->get();
-
-            //Actualizamos la informacion del socio
-            $this->update();
-            //Recorremos todos los integrantes
-            foreach ($integrantes as $integrante) {
-                $this->eliminar_integrante($integrante->toArray(), $this->lockers);
-            }
-            //Buscamos los nuevos integrantes del socio
-            $this->setIntegrantes($this->socio);
-        });
+        $this->update();
     }
 
     /**
-     * Elimina los integrantes, excepto el primero registrado.\
-     * Actualiza la informacion del socio.
+     * Aplica la actualización reduciendo únicamente los integrantes que excedan el límite efectivo.
      */
     public function reducirIntegrantes()
     {
-        DB::transaction(function () {
-            // Conservar solo el integrante más antiguo, eliminar el resto
-            $integrantes = IntegrantesSocio::where('id_socio', $this->socio->id)
-                ->orderBy('id')->get();
-
-            $this->update();
-
-            //Recorremos todos los integrantes
-            foreach ($integrantes->skip(1) as $integrante) {
-                $this->eliminar_integrante($integrante->toArray(), $this->lockers);
-            }
-            //Buscamos los nuevos integrantes del socio
-            $this->setIntegrantes($this->socio);
-        });
+        $this->update();
     }
 
     /**
@@ -567,8 +541,12 @@ class SocioForm extends Form
             }
         }
 
-        // Bloquear solo si TODAS son individuales Y hay menos de 2
-        if ($todasIndividuales && $individualesCount < 2) {
+        $tieneExcepcion = isset($this->socio)
+            && $this->socio->limite_integrantes_excepcion !== null
+            && (int) $this->socio->limite_integrantes_excepcion > 0;
+
+        // Bloquear solo si TODAS son individuales, hay menos de 2 y el socio NO tiene excepción gerencial
+        if ($todasIndividuales && $individualesCount < 2 && !$tieneExcepcion) {
             $this->reset('nombre_integrante', 'apellido_p_integrante', 'apellido_m_integrante', 'img_path_integrante', 'fecha_nac', 'parentesco', 'integrantes');
             $this->registro_permitido = false;
         } else {
